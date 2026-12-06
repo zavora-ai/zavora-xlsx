@@ -297,15 +297,15 @@ fn parse_sheet_rows_sax(
                             });
                         }
                         current_row_idx = get_attr(e.attributes(), b"r")
-                            .and_then(|v| atoi_simd::parse::<u32>(v).ok())
-                            .map(|r| r - 1); // convert to 0-based
+                            .and_then(|v| atoi_simd::parse::<u32, false, false>(v).ok())
+                            .and_then(|r| r.checked_sub(1)); // convert to 0-based
                     }
                     b"c" => {
                         cell_pos = get_attr(e.attributes(), b"r")
                             .and_then(crate::utility::parse_cell_attr);
                         cell_type = get_attr(e.attributes(), b"t").map(|v| v.to_vec());
                         cell_style = get_attr(e.attributes(), b"s")
-                            .and_then(|v| atoi_simd::parse::<u32>(v).ok())
+                            .and_then(|v| atoi_simd::parse::<u32, false, false>(v).ok())
                             .unwrap_or(0);
                         v_text.clear();
                         f_text.clear();
@@ -417,7 +417,7 @@ fn resolve_streaming_cell_value(
 ) -> CellValue {
     let base = match cell_type {
         Some(b"s") => {
-            let idx: u32 = atoi_simd::parse(v.as_bytes()).unwrap_or(0);
+            let idx: u32 = atoi_simd::parse::<_, false, false>(v.as_bytes()).unwrap_or(0);
             sst.get(idx)
                 .map(|s| CellValue::String(s.to_string()))
                 .unwrap_or(CellValue::Empty)

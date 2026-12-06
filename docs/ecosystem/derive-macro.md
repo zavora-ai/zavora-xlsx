@@ -10,7 +10,7 @@ Add to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-zavora-xlsx = { version = "0.1" }
+zavora-xlsx = { version = "0.2" }
 zavora-xlsx-derive = { version = "0.1" }
 ```
 

@@ -66,17 +66,19 @@ pub fn read_sheet_full(
                 match e.local_name().as_ref() {
                     b"col" => {
                         let min = get_attr(e.attributes(), b"min")
-                            .and_then(|v| atoi_simd::parse::<u16>(v).ok())
+                            .and_then(|v| atoi_simd::parse::<u16, false, false>(v).ok())
                             .unwrap_or(1);
                         let max = get_attr(e.attributes(), b"max")
-                            .and_then(|v| atoi_simd::parse::<u16>(v).ok())
+                            .and_then(|v| atoi_simd::parse::<u16, false, false>(v).ok())
                             .unwrap_or(min);
                         let width = get_attr(e.attributes(), b"width")
                             .and_then(|v| std::str::from_utf8(v).ok())
                             .and_then(|s| s.parse::<f64>().ok());
                         let outline_level = get_attr(e.attributes(), b"outlineLevel")
-                            .and_then(|v| atoi_simd::parse::<u8>(v).ok());
-                        for col_1based in min..=max {
+                            .and_then(|v| atoi_simd::parse::<u8, false, false>(v).ok());
+                        // `min="0"` is malformed (columns are 1-based); it is clamped rather
+                        // than allowed to underflow.
+                        for col_1based in min.max(1)..=max {
                             if let Some(w) = width {
                                 meta.col_widths.push((col_1based - 1, w));
                             }
@@ -89,10 +91,10 @@ pub fn read_sheet_full(
                     }
                     b"pane" => {
                         meta.freeze_row = get_attr(e.attributes(), b"ySplit")
-                            .and_then(|v| atoi_simd::parse::<u32>(v).ok())
+                            .and_then(|v| atoi_simd::parse::<u32, false, false>(v).ok())
                             .unwrap_or(0);
                         meta.freeze_col = get_attr(e.attributes(), b"xSplit")
-                            .and_then(|v| atoi_simd::parse::<u16>(v).ok())
+                            .and_then(|v| atoi_simd::parse::<u16, false, false>(v).ok())
                             .unwrap_or(0);
                     }
                     b"mergeCell" => {
@@ -176,8 +178,10 @@ pub fn read_sheet_full(
         match reader.read_event_into(&mut cell_buf)? {
             Event::Start(e) => match e.local_name().as_ref() {
                 b"row" => {
+                    // Rows are 1-based; a malformed `r="0"` carries no row to attach to.
                     let row_num = get_attr(e.attributes(), b"r")
-                        .and_then(|v| atoi_simd::parse::<u32>(v).ok());
+                        .and_then(|v| atoi_simd::parse::<u32, false, false>(v).ok())
+                        .filter(|r| *r > 0);
                     if let Some(ht) = get_attr(e.attributes(), b"ht")
                         .and_then(|v| std::str::from_utf8(v).ok())
                         .and_then(|s| s.parse::<f64>().ok())
@@ -186,7 +190,7 @@ pub fn read_sheet_full(
                         meta.row_heights.push((r - 1, ht));
                     }
                     if let Some(level) = get_attr(e.attributes(), b"outlineLevel")
-                        .and_then(|v| atoi_simd::parse::<u8>(v).ok())
+                        .and_then(|v| atoi_simd::parse::<u8, false, false>(v).ok())
                         && level > 0
                         && let Some(r) = row_num
                     {
@@ -197,7 +201,7 @@ pub fn read_sheet_full(
                     cell_pos = get_attr(e.attributes(), b"r").and_then(parse_cell_attr);
                     cell_type = get_attr(e.attributes(), b"t").map(|v| v.to_vec());
                     cell_style = get_attr(e.attributes(), b"s")
-                        .and_then(|v| atoi_simd::parse::<usize>(v).ok())
+                        .and_then(|v| atoi_simd::parse::<usize, false, false>(v).ok())
                         .unwrap_or(0);
                     v_text.clear();
                     f_text.clear();
@@ -379,9 +383,9 @@ pub fn read_sheet_full(
                 b"pageSetup" => {
                     has_print_settings = true;
                     ps.paper_size = get_attr(e.attributes(), b"paperSize")
-                        .and_then(|v| atoi_simd::parse::<u8>(v).ok());
+                        .and_then(|v| atoi_simd::parse::<u8, false, false>(v).ok());
                     ps.scale = get_attr(e.attributes(), b"scale")
-                        .and_then(|v| atoi_simd::parse::<u16>(v).ok());
+                        .and_then(|v| atoi_simd::parse::<u16, false, false>(v).ok());
                     if let Some(orient) = get_attr_str(e.attributes(), b"orientation") {
                         ps.orientation = match orient {
                             "landscape" => Some(crate::worksheet::Orientation::Landscape),
@@ -390,13 +394,13 @@ pub fn read_sheet_full(
                         };
                     }
                     ps.fit_to_width = get_attr(e.attributes(), b"fitToWidth")
-                        .and_then(|v| atoi_simd::parse::<u16>(v).ok());
+                        .and_then(|v| atoi_simd::parse::<u16, false, false>(v).ok());
                     ps.fit_to_height = get_attr(e.attributes(), b"fitToHeight")
-                        .and_then(|v| atoi_simd::parse::<u16>(v).ok());
+                        .and_then(|v| atoi_simd::parse::<u16, false, false>(v).ok());
                     ps.black_and_white = get_attr_str(e.attributes(), b"blackAndWhite")
                         .is_some_and(|v| v == "1" || v == "true");
                     ps.first_page_number = get_attr(e.attributes(), b"firstPageNumber")
-                        .and_then(|v| atoi_simd::parse::<u16>(v).ok());
+                        .and_then(|v| atoi_simd::parse::<u16, false, false>(v).ok());
                 }
                 b"headerFooter" => {
                     in_header_footer = true;
@@ -424,7 +428,7 @@ pub fn read_sheet_full(
                         .and_then(|s| s.parse::<u32>().ok());
                     if let Some(id_val) = id {
                         if in_row_breaks {
-                            ps.row_breaks.push(id_val - 1);
+                            ps.row_breaks.push(id_val.saturating_sub(1));
                         } else if in_col_breaks {
                             ps.col_breaks.push(id_val.saturating_sub(1) as ColNum);
                         }
@@ -507,7 +511,7 @@ fn resolve_cell_value(
 ) -> CellValue {
     let base = match cell_type {
         Some(b"s") => {
-            let idx: u32 = atoi_simd::parse(v.as_bytes()).unwrap_or(0);
+            let idx: u32 = atoi_simd::parse::<_, false, false>(v.as_bytes()).unwrap_or(0);
             sst.get(idx)
                 .map(|s| CellValue::String(s.to_string()))
                 .unwrap_or(CellValue::Empty)

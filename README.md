@@ -31,14 +31,14 @@ wb.save("output.xlsx")?;
 
 ```toml
 [dependencies]
-zavora-xlsx = "0.1"
+zavora-xlsx = "0.2"
 ```
 
 ### Optional features
 
 ```toml
 [dependencies]
-zavora-xlsx = { version = "0.1", features = ["serde-support", "async-tokio"] }
+zavora-xlsx = { version = "0.2", features = ["serde-support", "async-tokio"] }
 ```
 
 | Feature | Description |
@@ -525,11 +525,27 @@ Format::new().font_color([0x44, 0x72, 0xC4]);
 | Crate | Purpose |
 |-------|---------|
 | `quick-xml` | XML parsing and writing |
-| `zip` | ZIP archive read/write (deflate) |
+| `zip` | ZIP archive read/write (deflate, 9.x) |
 | `atoi_simd` | SIMD-accelerated integer parsing |
 | `fast-float2` | Fast float parsing |
 
 Dev dependencies: `calamine` (read verification), `tempfile` (test isolation).
+
+---
+
+## Untrusted files
+
+Opening a workbook decompresses its parts into memory, so the reader bounds what one file can
+make the process hold:
+
+| Limit | Value | On breach |
+|-------|-------|-----------|
+| Decompressed size of one part | 200 MiB | `Error::InvalidData` naming the part |
+| Decompressed total for one workbook | 1 GiB | `Error::InvalidData` naming the part |
+
+Both limits apply to the bytes actually produced, not to the sizes the archive declares. Cell
+references outside the sheet (past column `XFD` or row 1048576) are skipped rather than wrapped
+onto other cells.
 
 ---
 

@@ -81,7 +81,7 @@ fn parse_comments_inner(data: &[u8]) -> crate::Result<Vec<ParsedComment>> {
                     }
                     // Parse the authorId attribute
                     cur_author_id = get_attr(e.attributes(), b"authorId")
-                        .and_then(|v| atoi_simd::parse::<usize>(v).ok())
+                        .and_then(|v| atoi_simd::parse::<usize, false, false>(v).ok())
                         .unwrap_or(0);
                 }
                 b"text" if in_comment => {

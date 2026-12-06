@@ -149,6 +149,8 @@ fn test_serde_type_mismatch_error() {
     ws.write(1, 0, "Alice").unwrap();
     ws.write(1, 1, "not_a_number").unwrap();
 
+    // The fields exist only to drive deserialization, which is expected to fail.
+    #[allow(dead_code)]
     #[derive(Debug, Deserialize)]
     struct NumRecord {
         name: String,

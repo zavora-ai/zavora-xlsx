@@ -51,6 +51,11 @@ pub extern "C" fn zavora_workbook_new() -> *mut ZavoraWorkbook {
 /// Write a string value to a cell.
 ///
 /// Returns 0 on success, -1 on failure.
+///
+/// # Safety
+///
+/// `wb` must be null or a live pointer from `zavora_workbook_new`, and `text` must be null or
+/// point to a NUL-terminated string valid for the duration of the call.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn zavora_worksheet_write_string(
     wb: *mut ZavoraWorkbook,
@@ -89,6 +94,10 @@ pub unsafe extern "C" fn zavora_worksheet_write_string(
 /// Write a numeric value to a cell.
 ///
 /// Returns 0 on success, -1 on failure.
+///
+/// # Safety
+///
+/// `wb` must be null or a live pointer from `zavora_workbook_new`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn zavora_worksheet_write_number(
     wb: *mut ZavoraWorkbook,
@@ -120,6 +129,10 @@ pub unsafe extern "C" fn zavora_worksheet_write_number(
 /// Write a boolean value to a cell.
 ///
 /// Returns 0 on success, -1 on failure.
+///
+/// # Safety
+///
+/// `wb` must be null or a live pointer from `zavora_workbook_new`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn zavora_worksheet_write_bool(
     wb: *mut ZavoraWorkbook,
@@ -151,6 +164,11 @@ pub unsafe extern "C" fn zavora_worksheet_write_bool(
 /// Save the workbook to a file.
 ///
 /// Returns 0 on success, -1 on failure.
+///
+/// # Safety
+///
+/// `wb` must be null or a live pointer from `zavora_workbook_new`, and `path` must be null or
+/// point to a NUL-terminated string valid for the duration of the call.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn zavora_workbook_save(wb: *mut ZavoraWorkbook, path: *const c_char) -> i32 {
     if wb.is_null() || path.is_null() {
@@ -179,6 +197,11 @@ pub unsafe extern "C" fn zavora_workbook_save(wb: *mut ZavoraWorkbook, path: *co
 /// On success, writes the buffer pointer to `*out_ptr` and the length to `*out_len`.
 /// The caller must free the buffer with `zavora_buffer_free`.
 /// Returns 0 on success, -1 on failure.
+///
+/// # Safety
+///
+/// `wb` must be null or a live pointer from `zavora_workbook_new`; `out_ptr` and `out_len`
+/// must be null or valid for writes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn zavora_workbook_save_to_buffer(
     wb: *mut ZavoraWorkbook,
@@ -192,8 +215,12 @@ pub unsafe extern "C" fn zavora_workbook_save_to_buffer(
     let wb = unsafe { &mut *wb };
     match wb.inner.save_to_buffer() {
         Ok(buf) => {
+            // A boxed slice has capacity equal to its length, which is what
+            // `zavora_buffer_free` reconstructs; leaking the `Vec` itself handed out a
+            // buffer whose real capacity the free could not know.
+            let buf = buf.into_boxed_slice();
             let len = buf.len();
-            let ptr = buf.leak().as_mut_ptr();
+            let ptr = Box::into_raw(buf).cast::<u8>();
             unsafe {
                 *out_ptr = ptr;
                 *out_len = len;
@@ -208,14 +235,23 @@ pub unsafe extern "C" fn zavora_workbook_save_to_buffer(
 }
 
 /// Free a buffer allocated by `zavora_workbook_save_to_buffer`.
+///
+/// # Safety
+///
+/// `ptr` and `len` must be exactly the pair `zavora_workbook_save_to_buffer` returned, and the
+/// buffer must not have been freed already.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn zavora_buffer_free(ptr: *mut u8, len: usize) {
     if !ptr.is_null() && len > 0 {
-        drop(unsafe { Vec::from_raw_parts(ptr, len, len) });
+        drop(unsafe { Box::from_raw(ptr::slice_from_raw_parts_mut(ptr, len)) });
     }
 }
 
 /// Free a workbook handle.
+///
+/// # Safety
+///
+/// `wb` must be null or a live pointer from `zavora_workbook_new` that has not been freed.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn zavora_workbook_free(wb: *mut ZavoraWorkbook) {
     if !wb.is_null() {

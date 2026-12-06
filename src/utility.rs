@@ -19,14 +19,15 @@ pub fn col_from_letter(s: &str) -> crate::Result<ColNum> {
             )));
         }
         n = n * 26 + (b.to_ascii_uppercase() - b'A') as u32 + 1;
+        // Checked per letter: past XFD the next multiplication can overflow, and a wrapped
+        // value may land back inside the sheet and name the wrong column.
+        if n - 1 > MAX_COL {
+            return Err(crate::Error::InvalidCellRef(format!(
+                "column '{s}' exceeds XFD"
+            )));
+        }
     }
-    let idx = n - 1;
-    if idx > MAX_COL {
-        return Err(crate::Error::InvalidCellRef(format!(
-            "column '{s}' exceeds XFD"
-        )));
-    }
-    Ok(idx as ColNum)
+    Ok((n - 1) as ColNum)
 }
 
 /// Convert 0-based column index to letters (e.g. 0 → "A", 26 → "AA").
@@ -88,18 +89,24 @@ pub fn parse_range(s: &str) -> Option<(RowNum, ColNum, RowNum, ColNum)> {
 
 /// Parse column+row from raw bytes of an `r` attribute (e.g. b"B3").
 /// Returns (row_0based, col_0based). Optimized for hot path.
+///
+/// Returns `None` for a reference outside the sheet (past column XFD or row 1048576), so a
+/// hostile `r` attribute cannot overflow the arithmetic or wrap onto another cell.
 pub fn parse_cell_attr(bytes: &[u8]) -> Option<(RowNum, ColNum)> {
     let mut col: u32 = 0;
     let mut i = 0;
     while i < bytes.len() && bytes[i].is_ascii_alphabetic() {
         col = col * 26 + (bytes[i].to_ascii_uppercase() - b'A') as u32 + 1;
+        if col - 1 > MAX_COL {
+            return None;
+        }
         i += 1;
     }
     if i == 0 || i == bytes.len() {
         return None;
     }
-    let row: u32 = atoi_simd::parse(&bytes[i..]).ok()?;
-    if row == 0 {
+    let row: u32 = atoi_simd::parse::<_, false, false>(&bytes[i..]).ok()?;
+    if row == 0 || row - 1 > MAX_ROW {
         return None;
     }
     Some((row - 1, (col - 1) as ColNum))
@@ -138,6 +145,16 @@ mod tests {
     }
 
     #[test]
+    fn long_column_letters_are_rejected_not_wrapped() {
+        // 14 letters overflow a u32 accumulator; before the per-letter check this panicked in
+        // debug builds and wrapped to an arbitrary column in release builds.
+        assert!(col_from_letter("AAAAAAAAAAAAAA").is_err());
+        assert!(parse_cell_ref("AAAAAAAAAAAAAA1").is_err());
+        assert!(parse_cell_ref("ZZZZZZZZZZZZZZZZZZZZ1").is_err());
+        assert!(col_from_letter("XFE").is_err());
+    }
+
+    #[test]
     fn parse_range() {
         assert_eq!(parse_range_ref("A1:C3").unwrap(), (0, 0, 2, 2));
     }
@@ -154,5 +171,14 @@ mod tests {
         assert_eq!(parse_cell_attr(b"C10"), Some((9, 2)));
         assert_eq!(parse_cell_attr(b""), None);
         assert_eq!(parse_cell_attr(b"123"), None);
+    }
+
+    #[test]
+    fn parse_cell_attr_rejects_references_outside_the_sheet() {
+        assert_eq!(parse_cell_attr(b"XFD1048576"), Some((1_048_575, 16383)));
+        assert_eq!(parse_cell_attr(b"XFE1"), None);
+        assert_eq!(parse_cell_attr(b"A1048577"), None);
+        assert_eq!(parse_cell_attr(b"A0"), None);
+        assert_eq!(parse_cell_attr(b"AAAAAAAAAAAAAAAAAAAA1"), None);
     }
 }
