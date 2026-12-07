@@ -50,7 +50,8 @@ wasm = []
 cffi = []
 
 [dev-dependencies]
-calamine = "0.38"
+zip = "2"
+calamine = "0.36"
 tempfile = "3"
 serde = { version = "1", features = ["derive"] }
 zavora-xlsx-derive = { path = "zavora-xlsx-derive", version = "0.1.1" }
