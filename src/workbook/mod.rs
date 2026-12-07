@@ -327,48 +327,42 @@ impl Workbook {
             ws.sparklines = sparkline_reader::parse_sparklines(&raw);
             // Read comments via sheet relationships
             {
-                let sheet_idx = worksheets.len() + 1;
-                let rels_path = format!("xl/worksheets/_rels/sheet{}.xml.rels", sheet_idx);
+                let rels_path = sheet_rels_path(&sheet_info.path);
                 if let Some(Ok(sheet_rels_data)) = zip.read_entry(&rels_path) {
                     read_comments_for_worksheet(&mut ws, zip, &sheet_rels_data);
                 }
             }
             // Read charts from drawing relationships
             if let Some(ref drawing_rid) = meta.drawing_rid {
-                let sheet_idx = worksheets.len() + 1;
-                let rels_path = format!("xl/worksheets/_rels/sheet{}.xml.rels", sheet_idx);
+                let rels_path = sheet_rels_path(&sheet_info.path);
                 if let Some(Ok(sheet_rels_data)) = zip.read_entry(&rels_path) {
                     read_charts_for_worksheet(&mut ws, zip, drawing_rid, &sheet_rels_data);
                 }
             }
             // Read tables from sheet relationships
             {
-                let sheet_idx = worksheets.len() + 1;
-                let rels_path = format!("xl/worksheets/_rels/sheet{}.xml.rels", sheet_idx);
+                let rels_path = sheet_rels_path(&sheet_info.path);
                 if let Some(Ok(sheet_rels_data)) = zip.read_entry(&rels_path) {
                     read_tables_for_worksheet(&mut ws, zip, &sheet_rels_data);
                 }
             }
             // Read slicers from sheet relationships
             {
-                let sheet_idx = worksheets.len() + 1;
-                let rels_path = format!("xl/worksheets/_rels/sheet{}.xml.rels", sheet_idx);
+                let rels_path = sheet_rels_path(&sheet_info.path);
                 if let Some(Ok(sheet_rels_data)) = zip.read_entry(&rels_path) {
                     read_slicers_for_worksheet(&mut ws, zip, &sheet_rels_data);
                 }
             }
             // Read timelines from sheet relationships
             {
-                let sheet_idx = worksheets.len() + 1;
-                let rels_path = format!("xl/worksheets/_rels/sheet{}.xml.rels", sheet_idx);
+                let rels_path = sheet_rels_path(&sheet_info.path);
                 if let Some(Ok(sheet_rels_data)) = zip.read_entry(&rels_path) {
                     read_timelines_for_worksheet(&mut ws, zip, &sheet_rels_data);
                 }
             }
             // Resolve hyperlinks from parsed sheet metadata + sheet rels
             {
-                let sheet_idx = worksheets.len() + 1;
-                let rels_path = format!("xl/worksheets/_rels/sheet{}.xml.rels", sheet_idx);
+                let rels_path = sheet_rels_path(&sheet_info.path);
                 let sheet_rels_data = zip.read_entry(&rels_path).and_then(|r| r.ok());
                 resolve_hyperlinks_for_worksheet(
                     &mut ws,
@@ -418,12 +412,12 @@ impl Workbook {
     ) -> crate::Result<Self> {
         let parsed_styles = Arc::new(data.styles);
         let mut worksheets = Vec::with_capacity(data.sheets.len());
-        for (i, sheet_info) in data.sheets.iter().enumerate() {
+        for sheet_info in &data.sheets {
             let mut ws = Worksheet::new(&sheet_info.name);
             if let Some(raw) = zip.read_entry(&sheet_info.path) {
                 ws.raw_xml = Some(raw?);
             }
-            let rels_path = format!("xl/worksheets/_rels/sheet{}.xml.rels", i + 1);
+            let rels_path = sheet_rels_path(&sheet_info.path);
             if let Some(Ok(rels_data)) = zip.read_entry(&rels_path) {
                 ws.original_rels = Some(rels_data);
             }
@@ -1274,6 +1268,19 @@ fn parse_col_range(s: &str) -> Option<(u16, u16)> {
     let first = col_letter_to_num(parts[0])?;
     let last = col_letter_to_num(parts[1])?;
     Some((first, last))
+}
+
+/// The relationships part of a worksheet part: `xl/worksheets/sheet3.xml` →
+/// `xl/worksheets/_rels/sheet3.xml.rels`.
+///
+/// Derived from the part the workbook names rather than the sheet's position, because the two
+/// differ in files whose sheets were reordered or written by other tools; pairing a sheet with
+/// another sheet's relationships attaches the wrong hyperlinks, comments and drawings.
+fn sheet_rels_path(sheet_path: &str) -> String {
+    match sheet_path.rsplit_once('/') {
+        Some((dir, file)) => format!("{dir}/_rels/{file}.rels"),
+        None => format!("_rels/{sheet_path}.rels"),
+    }
 }
 
 /// Convert column letter(s) to 0-based column number: "A" → 0, "B" → 1, "AA" → 26

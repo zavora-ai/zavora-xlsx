@@ -8,7 +8,7 @@ Add to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-zavora-xlsx = "0.1"
+zavora-xlsx = "0.2"
 ```
 
 ## Creating Your First Workbook
@@ -228,7 +228,7 @@ Enable features in `Cargo.toml`:
 
 ```toml
 [dependencies]
-zavora-xlsx = { version = "0.1", features = ["serde-support", "async-tokio"] }
+zavora-xlsx = { version = "0.2", features = ["serde-support", "async-tokio"] }
 ```
 
 ## Core Dependencies
@@ -236,7 +236,7 @@ zavora-xlsx = { version = "0.1", features = ["serde-support", "async-tokio"] }
 | Crate | Purpose |
 |-------|---------|
 | `quick-xml` | XML parsing and writing |
-| `zip` | ZIP archive read/write (deflate) |
+| `zip` | ZIP archive read/write (deflate, 9.x) |
 | `atoi_simd` | SIMD-accelerated integer parsing |
 | `fast-float2` | Fast float parsing |
 

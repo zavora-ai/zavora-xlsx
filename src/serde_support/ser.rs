@@ -215,7 +215,7 @@ impl<'a> ser::Serializer for &'a mut RowSerializer {
 /// Value serializer — extracts a single field value.
 struct ValueSerializer;
 
-impl<'a> ser::Serializer for &'a mut ValueSerializer {
+impl ser::Serializer for &mut ValueSerializer {
     type Ok = SerValue;
     type Error = SerError;
     type SerializeSeq = ser::Impossible<SerValue, SerError>;

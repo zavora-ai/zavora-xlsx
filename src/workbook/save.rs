@@ -22,7 +22,27 @@ impl Workbook {
     }
 
     /// Save the workbook to an in-memory buffer with a specific content type.
-    pub(crate) fn save_to_buffer_with_content_type(
+    ///
+    /// Use this to choose the package type independently of how the workbook was opened, for
+    /// example to write a template, or to write the bytes to disk yourself (atomically, or
+    /// through a path you have already validated).
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use zavora_xlsx::{Workbook, WorkbookContentType};
+    ///
+    /// let mut wb = Workbook::new();
+    /// wb.worksheet(0)?.write(0, 0, "Quarterly template")?;
+    /// let bytes = wb.save_to_buffer_with_content_type(WorkbookContentType::Template)?;
+    /// assert!(!bytes.is_empty());
+    /// # Ok::<(), zavora_xlsx::Error>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when a part of the workbook cannot be serialized or compressed.
+    pub fn save_to_buffer_with_content_type(
         &mut self,
         wb_content_type: super::WorkbookContentType,
     ) -> crate::Result<Vec<u8>> {

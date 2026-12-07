@@ -162,7 +162,10 @@ fn table_relationship_survives_open_save_roundtrip() {
     let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
     let has_sheet_rels = (0..zip.len()).any(|i| {
         zip.by_index(i)
-            .map(|f| f.name() == "xl/worksheets/_rels/sheet1.xml.rels")
+            .map(|f| {
+                f.name()
+                    .is_ok_and(|n| n == "xl/worksheets/_rels/sheet1.xml.rels")
+            })
             .unwrap_or(false)
     });
 

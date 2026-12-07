@@ -5,22 +5,50 @@ All notable changes to zavora-xlsx will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.2.0] — Unreleased
 
 ### Security
 
-- Upgrade `zip` from 2 to 9.1. `zip` releases before 9.0.5 are affected by
+- Upgrade `zip` from 2 to 9 (9.9.0 at release), clearing RUSTSEC-2026-0367, -0368, -0369,
+  -0429, -0545, -0546, -0547 and -0548. `zip` releases before 9.0.5 are affected by
   CVE-2026-115905 (critical), and releases before 9.0.0 by CVE-2026-115907,
-  CVE-2026-115908 and CVE-2026-115909 (high).
+  CVE-2026-115908 and CVE-2026-115909 (high). Only the `deflate-flate2-zlib-rs` codec is
+  enabled.
+- Bound decompression per workbook: one part may decompress to at most 200 MiB and all
+  parts of one workbook to at most 1 GiB, measured on the bytes produced rather than the
+  sizes the archive declares. A part whose header overstates its size no longer reserves
+  that much memory.
+- Cell references past column `XFD` or row 1048576, and zero row, column and page-break
+  indices, no longer overflow: debug builds panicked and release builds wrapped them onto
+  other cells. `utility::parse_cell_ref` and `utility::parse_range_ref` return an error for
+  such references instead.
+- `cffi`: `zavora_buffer_free` frees the buffer with the layout it was allocated with.
+
+### Added
+
+- `Workbook::save_to_buffer_with_content_type` is public, so a caller can choose the package
+  type (`.xlsx`, `.xlsm`, `.xltx`, `.xltm`) and write the bytes itself.
 
 ### Changed
 
+- **Breaking:** `Error::Zip` now carries `zip` 9's `ZipError`. This is the only public type
+  that changes, and it is why this release is 0.2.0.
 - Opening a workbook for editing now returns `Error::Zip` when an entry's name
   cannot be decoded, instead of leaving that part out of the next save. On the
   read path such an entry is skipped.
+- `atoi_simd` 0.18; `calamine` 0.39 (dev-dependency). `quick-xml` stays on 0.41: 0.42 moves
+  its API from bytes to `str` and changes UTF-8 and encoding handling, which needs its own
+  release.
+- `zavora-xlsx-cli` 0.1.2 depends on zavora-xlsx 0.2.
 
 ### Fixed
 
+- A worksheet's relationships (hyperlinks, comments, drawings, tables) are read from the
+  relationships part of the sheet's own part, not from the part numbered by its position.
+  Workbooks whose sheet parts are not numbered in sheet order attached them to the wrong
+  sheet, and saving such a workbook wrote dangling relationships.
+- Saving an opened workbook keeps the relationships of sheets that were not edited, so a
+  table, hyperlink or drawing on an untouched sheet no longer dangles after a round trip.
 - Tests that write to `output/` or `target/` create the directory first, so the
   suite passes on a clean checkout and with `CARGO_TARGET_DIR` set elsewhere.
 

@@ -53,8 +53,15 @@ fn test_cffi_save_to_buffer() {
     assert_eq!(result, 0);
     assert!(!out_ptr.is_null());
     assert!(out_len > 0);
+    let bytes = unsafe { std::slice::from_raw_parts(out_ptr, out_len) };
+    let reopened = zavora_xlsx::Workbook::open_readonly_from_buffer(bytes).unwrap();
+    assert_eq!(
+        reopened.worksheet_ref(0).unwrap().read_cell(0, 0),
+        zavora_xlsx::CellValue::String("Test".into())
+    );
 
-    // Free the buffer
+    // Free the buffer. The pointer/length pair must describe the whole allocation, which
+    // Miri (`cargo +nightly miri test --features cffi --test cffi_tests`) checks.
     unsafe { cffi::zavora_buffer_free(out_ptr, out_len) };
     unsafe { cffi::zavora_workbook_free(wb) };
 }
