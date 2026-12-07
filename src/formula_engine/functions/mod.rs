@@ -12,6 +12,81 @@ pub mod text;
 
 use crate::formula_engine::evaluator::{ErrorKind, Value};
 
+/// Functions whose results the engine computes. Others are left for Excel to compute when the
+/// file is opened: `TODAY` and `NOW` (the engine has no clock), and `INDIRECT` and `OFFSET`
+/// (they need references, and the engine passes values).
+const SUPPORTED: &[&str] = &[
+    "SUM",
+    "AVERAGE",
+    "COUNT",
+    "COUNTA",
+    "MIN",
+    "MAX",
+    "IF",
+    "VLOOKUP",
+    "INDEX",
+    "MATCH",
+    "ROUND",
+    "ROUNDUP",
+    "ROUNDDOWN",
+    "ABS",
+    "MOD",
+    "POWER",
+    "SQRT",
+    "LOG",
+    "LN",
+    "EXP",
+    "PI",
+    "CONCATENATE",
+    "CONCAT",
+    "LEFT",
+    "RIGHT",
+    "MID",
+    "LEN",
+    "TRIM",
+    "UPPER",
+    "LOWER",
+    "SUBSTITUTE",
+    "DATE",
+    "YEAR",
+    "MONTH",
+    "DAY",
+    "EDATE",
+    "EOMONTH",
+    "NETWORKDAYS",
+    "HLOOKUP",
+    "XLOOKUP",
+    "STDEV",
+    "VAR",
+    "MEDIAN",
+    "PERCENTILE",
+    "RANK",
+    "COUNTIF",
+    "SUMIF",
+    "AND",
+    "OR",
+    "NOT",
+    "IFERROR",
+    "IFNA",
+    "SWITCH",
+    "IFS",
+];
+
+/// Whether the engine computes the function `name` (upper case, as the tokenizer gives it).
+///
+/// # Example
+///
+/// ```
+/// use zavora_xlsx::formula_engine::functions::is_supported;
+///
+/// assert!(is_supported("SUMIF"));
+/// assert!(!is_supported("TODAY"));
+/// assert!(!is_supported("SUMPRODUCT"));
+/// ```
+pub fn is_supported(name: &str) -> bool {
+    SUPPORTED.contains(&name)
+}
+
 /// Evaluate a function by name with the given arguments.
 ///
 /// Returns `Value::Error(ErrorKind::Name)` if the function is not recognized.

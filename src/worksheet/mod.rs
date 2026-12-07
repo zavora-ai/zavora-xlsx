@@ -26,6 +26,7 @@ use crate::reader::sheet_reader::RawCell;
 use crate::reader::style_parser::ParsedStyles;
 use crate::utility::{ColNum, RowNum};
 
+pub use layout::ignored_error_attribute;
 pub use types::PhoneticRun;
 pub use types::{AdvancedFilterColumn, FilterRule, SortCondition, SortDirection, SortState};
 pub use types::{Comment, Hyperlink, Orientation, PrintSettings, SheetProtection, SheetVisibility};
@@ -296,13 +297,26 @@ impl Worksheet {
 
     /// Return the resolved `Format` for the cell at `(row, col)`, if one exists.
     ///
-    /// This looks up the cell's xf index (style index from the `s` attribute in
-    /// the sheet XML) and resolves it through the parsed styles to produce a
-    /// fully-populated `Format`.  Returns `None` when:
+    /// A format set in this session and not yet saved (`set_cell_format`,
+    /// `set_range_format`) is returned as set. Otherwise this looks up the cell's xf index
+    /// (style index from the `s` attribute in the sheet XML) and resolves it through the
+    /// parsed styles to produce a fully-populated `Format`.  Returns `None` when:
     /// - the cell does not exist,
     /// - the cell has the default style (xf index 0), or
-    /// - the workbook was not opened from a file (no parsed styles available).
+    /// - the workbook was not opened from a file (no parsed styles available) and the
+    ///   format was applied by an earlier save.
     pub fn cell_format(&self, row: RowNum, col: ColNum) -> Option<Format> {
+        // Range formats are applied after cell formats on save, the latest last.
+        if let Some((.., fmt)) =
+            self.range_formats.iter().rev().find(|(r1, c1, r2, c2, _)| {
+                (*r1..=*r2).contains(&row) && (*c1..=*c2).contains(&col)
+            })
+        {
+            return Some(fmt.clone());
+        }
+        if let Some(fmt) = self.pending_formats.get(&(row, col)) {
+            return Some(fmt.clone());
+        }
         let styles = self.parsed_styles.as_ref()?;
 
         // First check deserialized cells (BTreeMap)
@@ -435,6 +449,18 @@ impl Worksheet {
         let ranges = std::mem::take(&mut self.range_formats);
         for (r1, c1, r2, c2, fmt) in ranges {
             let xf = styles.register_format(&fmt);
+            // Empty cells of a range get the format too (a fill on cells not yet written), as
+            // long as the range is small enough to hold them all as cells.
+            let area = u64::from(r2 - r1 + 1) * u64::from(c2 - c1 + 1);
+            if area <= MAX_FORMATTED_EMPTY_CELLS {
+                for r in r1..=r2 {
+                    let cols = self.cells.entry(r).or_default();
+                    for c in c1..=c2 {
+                        cols.entry(c).or_insert((CellType::Empty, xf)).1 = xf;
+                    }
+                }
+                continue;
+            }
             for r in r1..=r2 {
                 if let Some(cols) = self.cells.get_mut(&r) {
                     for c in c1..=c2 {
@@ -467,6 +493,25 @@ impl Worksheet {
     }
 }
 
+impl Worksheet {
+    /// Turns the shared-string cells a save produced back into text cells.
+    pub(crate) fn restore_inline_strings(&mut self, sst: &SharedStringTable) {
+        for cols in self.cells.values_mut() {
+            for (cell, _) in cols.values_mut() {
+                if let CellType::SharedString(idx) = cell
+                    && let Some(text) = sst.get(*idx)
+                {
+                    *cell = CellType::InlineString(text.to_string());
+                }
+            }
+        }
+    }
+}
+
+/// The largest range whose empty cells a range format also formats; past it only the cells
+/// that hold values are formatted.
+const MAX_FORMATTED_EMPTY_CELLS: u64 = 100_000;
+
 fn cell_type_to_value(cell: &CellType) -> CellValue {
     match cell {
         CellType::Empty => CellValue::Empty,
@@ -474,15 +519,12 @@ fn cell_type_to_value(cell: &CellType) -> CellValue {
         CellType::SharedString(_) => CellValue::Empty,
         CellType::InlineString(s) => CellValue::String(s.clone()),
         CellType::Bool(b) => CellValue::Bool(*b),
-        CellType::Formula {
-            text,
-            cached_number,
-        } => CellValue::Formula {
+        CellType::Formula { text, cached, .. } => CellValue::Formula {
             formula: text.clone(),
             cached_value: Box::new(
-                cached_number
-                    .map(CellValue::Number)
-                    .unwrap_or(CellValue::Empty),
+                cached
+                    .as_ref()
+                    .map_or(CellValue::Empty, crate::cell::FormulaCache::to_value),
             ),
         },
         CellType::DateTime(s) => CellValue::DateTime(ExcelDateTime::new(*s, false)),
@@ -510,10 +552,8 @@ fn cell_value_to_type(value: &CellValue) -> CellType {
             cached_value,
         } => CellType::Formula {
             text: formula.clone(),
-            cached_number: match cached_value.as_ref() {
-                CellValue::Number(n) => Some(*n),
-                _ => None,
-            },
+            cached: crate::cell::FormulaCache::from_value(cached_value),
+            pinned: false,
         },
         CellValue::RichText(rt) => CellType::RichText(rt.clone()),
     }

@@ -4,7 +4,7 @@ mod cells;
 mod validation;
 
 use crate::cell::CellType;
-use crate::features::conditional::StoredCf;
+use crate::features::conditional::{CfRuleContext, StoredCf, X14_NS, XM_NS};
 use crate::features::sparkline::Sparkline;
 use crate::features::validation::DataValidation;
 use crate::utility::{ColNum, RowNum, col_to_letter};
@@ -12,6 +12,7 @@ use crate::worksheet::{Hyperlink, Orientation, PrintSettings, SheetProtection};
 use crate::xml::xml_writer::XmlWriter;
 use std::collections::BTreeMap;
 
+pub(crate) use cells::write_formula_cell;
 use validation::{compute_dimension, write_data_validation};
 
 pub(crate) struct SheetCells<'a> {
@@ -423,19 +424,7 @@ pub(crate) fn write_sheet(data: &SheetCells<'_>) -> Vec<u8> {
     }
 
     // conditionalFormatting
-    for (i, cf) in data.conditional_formats.iter().enumerate() {
-        let (r1, c1, r2, c2) = cf.range;
-        let sqref = format!(
-            "{}{}:{}{}",
-            col_to_letter(c1),
-            r1 + 1,
-            col_to_letter(c2),
-            r2 + 1
-        );
-        w.start_tag("conditionalFormatting", &[("sqref", &sqref)]);
-        cf.rule.write_rule(&mut w, (i + 1) as u32, cf.dxf_id);
-        w.end_tag("conditionalFormatting");
-    }
+    let x14_ids = write_conditional_formats(&mut w, data.conditional_formats);
 
     // dataValidations
     if !data.validations.is_empty() {
@@ -584,22 +573,39 @@ pub(crate) fn write_sheet(data: &SheetCells<'_>) -> Vec<u8> {
         }
     }
 
+    // pageMargins is required before drawing in many Excel implementations
+    if data.drawing_rid.is_some() && data.print_settings.is_none() {
+        w.empty_tag(
+            "pageMargins",
+            &[
+                ("top", "0.75"),
+                ("bottom", "0.75"),
+                ("left", "0.7"),
+                ("right", "0.7"),
+                ("header", "0.3"),
+                ("footer", "0.3"),
+            ],
+        );
+    }
+
+    // ignoredErrors: after the page setup and breaks, before the drawing (CT_Worksheet order).
+    let ignored: Vec<(&str, &str)> = data
+        .ignored_errors
+        .iter()
+        .filter_map(|(kind, range)| {
+            crate::worksheet::ignored_error_attribute(kind).map(|k| (k, range.as_str()))
+        })
+        .collect();
+    if !ignored.is_empty() {
+        w.start_tag("ignoredErrors", &[]);
+        for (kind, range) in ignored {
+            w.empty_tag("ignoredError", &[("sqref", range), (kind, "1")]);
+        }
+        w.end_tag("ignoredErrors");
+    }
+
     // drawing reference
     if let Some(ref rid) = data.drawing_rid {
-        // pageMargins is required before drawing in many Excel implementations
-        if data.print_settings.is_none() {
-            w.empty_tag(
-                "pageMargins",
-                &[
-                    ("top", "0.75"),
-                    ("bottom", "0.75"),
-                    ("left", "0.7"),
-                    ("right", "0.7"),
-                    ("header", "0.3"),
-                    ("footer", "0.3"),
-                ],
-            );
-        }
         w.empty_tag("drawing", &[("r:id", rid)]);
     }
 
@@ -618,27 +624,92 @@ pub(crate) fn write_sheet(data: &SheetCells<'_>) -> Vec<u8> {
         w.end_tag("tableParts");
     }
 
-    // sparklines (as extLst)
-    if !data.sparklines.is_empty() {
-        w.start_tag("extLst", &[]);
+    // extLst: Excel 2010 conditional-format rules, then sparklines
+    write_ext_lst(&mut w, data.conditional_formats, &x14_ids, data.sparklines);
+
+    w.end_tag("worksheet");
+    w.into_bytes()
+}
+
+fn range_ref((r1, c1, r2, c2): (RowNum, ColNum, RowNum, ColNum)) -> String {
+    format!(
+        "{}{}:{}{}",
+        col_to_letter(c1),
+        r1 + 1,
+        col_to_letter(c2),
+        r2 + 1
+    )
+}
+
+/// Writes the `conditionalFormatting` elements and returns, per rule, the id of its Excel 2010
+/// `x14:cfRule`, for the rules that have one.
+pub(crate) fn write_conditional_formats(
+    w: &mut XmlWriter,
+    cfs: &[StoredCf],
+) -> Vec<Option<String>> {
+    let mut ids = Vec::with_capacity(cfs.len());
+    for (i, cf) in cfs.iter().enumerate() {
+        let (r1, c1, _, _) = cf.range;
+        let top_left = format!("{}{}", col_to_letter(c1), r1 + 1);
+        let ext_id = cf
+            .rule
+            .has_x14_rule()
+            .then(|| format!("{{00000000-0000-4000-8000-{:012X}}}", i + 1));
+        let ctx = CfRuleContext {
+            top_left: &top_left,
+            ext_id: ext_id.as_deref(),
+        };
+        w.start_tag("conditionalFormatting", &[("sqref", &range_ref(cf.range))]);
+        cf.rule.write_rule_in(w, (i + 1) as u32, cf.dxf_id, &ctx);
+        w.end_tag("conditionalFormatting");
+        ids.push(ext_id);
+    }
+    ids
+}
+
+/// Writes the worksheet's `extLst`: the `x14:cfRule` of every rule in `x14_ids`, then the
+/// sparkline groups. Each `ext` declares the prefixes it uses.
+pub(crate) fn write_ext_lst(
+    w: &mut XmlWriter,
+    cfs: &[StoredCf],
+    x14_ids: &[Option<String>],
+    sparklines: &[Sparkline],
+) {
+    let has_x14_cf = x14_ids.iter().any(Option::is_some);
+    if !has_x14_cf && sparklines.is_empty() {
+        return;
+    }
+    w.start_tag("extLst", &[]);
+    if has_x14_cf {
         w.start_tag(
             "ext",
             &[
-                (
-                    "xmlns:x14",
-                    "http://schemas.microsoft.com/office/spreadsheetml/2009/9/main",
-                ),
+                ("xmlns:x14", X14_NS),
+                ("uri", "{78C0D931-6437-407d-A8EE-F0AAD7539E65}"),
+            ],
+        );
+        w.start_tag("x14:conditionalFormattings", &[]);
+        for (cf, id) in cfs.iter().zip(x14_ids) {
+            if let Some(id) = id {
+                w.start_tag("x14:conditionalFormatting", &[("xmlns:xm", XM_NS)]);
+                cf.rule.write_x14_rule(w, id);
+                w.text_element("xm:sqref", &[], &range_ref(cf.range));
+                w.end_tag("x14:conditionalFormatting");
+            }
+        }
+        w.end_tag("x14:conditionalFormattings");
+        w.end_tag("ext");
+    }
+    if !sparklines.is_empty() {
+        w.start_tag(
+            "ext",
+            &[
+                ("xmlns:x14", X14_NS),
                 ("uri", "{05C60535-1F16-4fd2-B633-F4F36F0B64E0}"),
             ],
         );
-        w.start_tag(
-            "x14:sparklineGroups",
-            &[(
-                "xmlns:xm",
-                "http://schemas.microsoft.com/office/excel/2006/main",
-            )],
-        );
-        for sp in data.sparklines {
+        w.start_tag("x14:sparklineGroups", &[("xmlns:xm", XM_NS)]);
+        for sp in sparklines {
             let sp_type = sp.sparkline_type.xml_str();
             w.start_tag("x14:sparklineGroup", &[("type", sp_type)]);
             if let Some(rgb) = sp.color {
@@ -658,18 +729,6 @@ pub(crate) fn write_sheet(data: &SheetCells<'_>) -> Vec<u8> {
         }
         w.end_tag("x14:sparklineGroups");
         w.end_tag("ext");
-        w.end_tag("extLst");
     }
-
-    // ignoredErrors
-    if !data.ignored_errors.is_empty() {
-        w.start_tag("ignoredErrors", &[]);
-        for (err_type, range) in data.ignored_errors {
-            w.empty_tag("ignoredError", &[("sqref", range), (err_type, "1")]);
-        }
-        w.end_tag("ignoredErrors");
-    }
-
-    w.end_tag("worksheet");
-    w.into_bytes()
+    w.end_tag("extLst");
 }

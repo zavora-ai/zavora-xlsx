@@ -490,15 +490,13 @@ fn write_histogram_xml(chart: &HistogramChart) -> Vec<u8> {
     w.start_tag("cx:plotArea", &[]);
     w.start_tag("cx:plotAreaRegion", &[]);
 
-    let layout_id = if chart.is_pareto {
-        "paretoLine"
-    } else {
-        "histogram"
-    };
+    // A histogram is a clusteredColumn series with binning (there is no "histogram" layout,
+    // and Excel deletes a drawing that names one); a Pareto chart adds a paretoLine series
+    // owned by it, on a percentage axis.
     w.start_tag(
         "cx:series",
         &[
-            ("layoutId", layout_id),
+            ("layoutId", "clusteredColumn"),
             ("uniqueId", "{00000000-0000-0000-0000-000000000005}"),
         ],
     );
@@ -513,30 +511,37 @@ fn write_histogram_xml(chart: &HistogramChart) -> Vec<u8> {
 
     w.empty_tag("cx:dataId", &[("val", "0")]);
 
-    // Binning configuration
+    // Binning: CT_Binning holds at most one of binSize and binCount.
     w.start_tag("cx:layoutPr", &[]);
-    if chart.bin_count.is_some() || chart.bin_width.is_some() {
-        w.start_tag("cx:binning", &[]);
-        if let Some(count) = chart.bin_count {
-            let cs = count.to_string();
-            w.empty_tag("cx:binCount", &[("val", &cs)]);
-        }
-        if let Some(width) = chart.bin_width {
-            let ws = format!("{width}");
-            w.empty_tag("cx:binWidth", &[("val", &ws)]);
-        }
-        w.end_tag("cx:binning");
-    } else {
-        w.empty_tag("cx:binning", &[]);
+    w.start_tag("cx:binning", &[("intervalClosed", "r")]);
+    if let Some(width) = chart.bin_width {
+        let ws = format!("{width}");
+        w.empty_tag("cx:binSize", &[("val", &ws)]);
+    } else if let Some(count) = chart.bin_count {
+        let cs = count.to_string();
+        w.empty_tag("cx:binCount", &[("val", &cs)]);
     }
+    w.end_tag("cx:binning");
     w.end_tag("cx:layoutPr");
-
     w.end_tag("cx:series");
+
+    if chart.is_pareto {
+        w.start_tag(
+            "cx:series",
+            &[
+                ("layoutId", "paretoLine"),
+                ("ownerIdx", "0"),
+                ("uniqueId", "{00000000-0000-0000-0000-000000000006}"),
+            ],
+        );
+        w.empty_tag("cx:axisId", &[("val", "2")]);
+        w.end_tag("cx:series");
+    }
     w.end_tag("cx:plotAreaRegion");
 
     // Axes
     w.start_tag("cx:axis", &[("id", "0")]);
-    w.empty_tag("cx:catScaling", &[]);
+    w.empty_tag("cx:catScaling", &[("gapWidth", "0")]);
     w.empty_tag("cx:tickLabels", &[]);
     w.end_tag("cx:axis");
     w.start_tag("cx:axis", &[("id", "1")]);
@@ -544,6 +549,13 @@ fn write_histogram_xml(chart: &HistogramChart) -> Vec<u8> {
     w.empty_tag("cx:majorGridlines", &[]);
     w.empty_tag("cx:tickLabels", &[]);
     w.end_tag("cx:axis");
+    if chart.is_pareto {
+        w.start_tag("cx:axis", &[("id", "2")]);
+        w.empty_tag("cx:valScaling", &[("max", "1"), ("min", "0")]);
+        w.empty_tag("cx:units", &[("unit", "percentage")]);
+        w.empty_tag("cx:tickLabels", &[]);
+        w.end_tag("cx:axis");
+    }
 
     w.end_tag("cx:plotArea");
     w.end_tag("cx:chart");
@@ -728,22 +740,22 @@ fn write_map_xml(chart: &MapChart) -> Vec<u8> {
     w.empty_tag("cx:dataId", &[("val", "0")]);
 
     // Geography layout — tells Excel to use Bing Maps
-    let projection_level = match chart.map_level {
-        crate::features::chart::MapLevel::Country => "country",
-        crate::features::chart::MapLevel::Region => "region",
+    // CT_Geography carries the projection and region type as attributes.
+    let viewed_region = match chart.map_level {
+        crate::features::chart::MapLevel::Country => "countryRegionList",
+        crate::features::chart::MapLevel::Region => "dataOnly",
     };
     w.start_tag("cx:layoutPr", &[]);
-    w.start_tag(
+    w.empty_tag(
         "cx:geography",
         &[
+            ("projectionType", "mercator"),
+            ("viewedRegionType", viewed_region),
             ("cultureLanguage", "en-US"),
             ("cultureRegion", "US"),
             ("attribution", "Powered by Bing"),
         ],
     );
-    w.empty_tag("cx:geoProjection", &[("projectionType", "mercator")]);
-    w.empty_tag("cx:level", &[("val", projection_level)]);
-    w.end_tag("cx:geography");
     w.end_tag("cx:layoutPr");
 
     w.end_tag("cx:series");

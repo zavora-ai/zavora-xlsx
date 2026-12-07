@@ -1140,7 +1140,8 @@ fn write_gradient_fill(w: &mut XmlWriter, stops: &[([u8; 3], f64)]) {
     w.start_tag("a:gradFill", &[]);
     w.start_tag("a:gsLst", &[]);
     for &(rgb, pos) in stops {
-        let pos_val = ((pos * 100000.0) as u64).to_string();
+        // `pos` is a fraction of the length; a:gs accepts 0..=100000 (0% to 100%) only.
+        let pos_val = ((pos.clamp(0.0, 1.0) * 100000.0).round() as u64).to_string();
         w.start_tag("a:gs", &[("pos", &pos_val)]);
         let hex = format!("{:02X}{:02X}{:02X}", rgb[0], rgb[1], rgb[2]);
         w.empty_tag("a:srgbClr", &[("val", &hex)]);

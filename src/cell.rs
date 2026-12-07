@@ -50,7 +50,11 @@ pub(crate) enum CellType {
     Bool(bool),
     Formula {
         text: String,
-        cached_number: Option<f64>,
+        /// The last computed result; `None` when it is not known, so none is written.
+        cached: Option<FormulaCache>,
+        /// The result was given by the caller (`write_formula_with_result`): kept when the
+        /// formula engine cannot compute the formula itself.
+        pinned: bool,
     },
     ArrayFormula {
         text: String,
@@ -63,6 +67,40 @@ pub(crate) enum CellType {
     DateTime(f64), // serial date
     Error(String),
     RichText(RichText),
+}
+
+/// The cached result of a formula, as written in the cell's `<v>`.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum FormulaCache {
+    Number(f64),
+    String(String),
+    Bool(bool),
+    /// An error value such as `#DIV/0!`.
+    Error(String),
+}
+
+impl FormulaCache {
+    /// The cache for a read cell value; `None` for values a formula cannot cache.
+    pub(crate) fn from_value(value: &CellValue) -> Option<Self> {
+        match value {
+            CellValue::Number(n) => Some(Self::Number(*n)),
+            CellValue::DateTime(dt) => Some(Self::Number(dt.serial())),
+            CellValue::String(s) => Some(Self::String(s.clone())),
+            CellValue::RichText(rt) => Some(Self::String(rt.plain_text())),
+            CellValue::Bool(b) => Some(Self::Bool(*b)),
+            CellValue::Error(e) => Some(Self::Error(e.clone())),
+            CellValue::Empty | CellValue::Formula { .. } => None,
+        }
+    }
+
+    pub(crate) fn to_value(&self) -> CellValue {
+        match self {
+            Self::Number(n) => CellValue::Number(*n),
+            Self::String(s) => CellValue::String(s.clone()),
+            Self::Bool(b) => CellValue::Bool(*b),
+            Self::Error(e) => CellValue::Error(e.clone()),
+        }
+    }
 }
 
 /// Trait for types that can be written to a cell.

@@ -69,15 +69,14 @@ impl Worksheet {
         self.ensure_deserialized();
         self.dirty = true;
         let text = formula.strip_prefix('=').unwrap_or(formula);
-        self.cells.entry(row).or_default().insert(
+        self.put_cell(
+            row,
             col,
-            (
-                CellType::Formula {
-                    text: text.to_string(),
-                    cached_number: None,
-                },
-                0,
-            ),
+            CellType::Formula {
+                text: text.to_string(),
+                cached: None,
+                pinned: false,
+            },
         );
         Ok(self)
     }
@@ -92,15 +91,14 @@ impl Worksheet {
         self.ensure_deserialized();
         self.dirty = true;
         let text = formula.strip_prefix('=').unwrap_or(formula);
-        self.cells.entry(row).or_default().insert(
+        self.put_cell(
+            row,
             col,
-            (
-                CellType::Formula {
-                    text: text.to_string(),
-                    cached_number: Some(result),
-                },
-                0,
-            ),
+            CellType::Formula {
+                text: text.to_string(),
+                cached: Some(crate::cell::FormulaCache::Number(result)),
+                pinned: true,
+            },
         );
         Ok(self)
     }
@@ -123,15 +121,13 @@ impl Worksheet {
             crate::utility::col_to_letter(c2),
             r2 + 1
         );
-        self.cells.entry(r1).or_default().insert(
+        self.put_cell(
+            r1,
             c1,
-            (
-                CellType::ArrayFormula {
-                    text: text.to_string(),
-                    range,
-                },
-                0,
-            ),
+            CellType::ArrayFormula {
+                text: text.to_string(),
+                range,
+            },
         );
         Ok(self)
     }
@@ -146,15 +142,13 @@ impl Worksheet {
         self.dirty = true;
         let text = formula.strip_prefix('=').unwrap_or(formula);
         let range = format!("{}{}", crate::utility::col_to_letter(col), row + 1);
-        self.cells.entry(row).or_default().insert(
+        self.put_cell(
+            row,
             col,
-            (
-                CellType::DynamicFormula {
-                    text: text.to_string(),
-                    range,
-                },
-                0,
-            ),
+            CellType::DynamicFormula {
+                text: text.to_string(),
+                range,
+            },
         );
         Ok(self)
     }
@@ -167,10 +161,7 @@ impl Worksheet {
     ) -> crate::Result<&mut Self> {
         self.ensure_deserialized();
         self.dirty = true;
-        self.cells
-            .entry(row)
-            .or_default()
-            .insert(col, (CellType::RichText(rich_text.clone()), 0));
+        self.put_cell(row, col, CellType::RichText(rich_text.clone()));
         Ok(self)
     }
 
@@ -182,10 +173,7 @@ impl Worksheet {
     ) -> crate::Result<&mut Self> {
         self.ensure_deserialized();
         self.dirty = true;
-        self.cells
-            .entry(row)
-            .or_default()
-            .insert(col, (CellType::Empty, 0));
+        self.put_cell(row, col, CellType::Empty);
         self.pending_formats.insert((row, col), format.clone());
         Ok(self)
     }
@@ -200,6 +188,17 @@ impl Worksheet {
         self
     }
 
+    /// Stores a value and keeps the cell's format, as typing into a formatted cell in Excel does;
+    /// a format given with the value replaces it on save.
+    fn put_cell(&mut self, row: RowNum, col: ColNum, cell: CellType) {
+        self.cells
+            .entry(row)
+            .or_default()
+            .entry(col)
+            .or_insert((CellType::Empty, 0))
+            .0 = cell;
+    }
+
     // Internal write methods called by IntoExcelData impls
     pub(crate) fn write_number_internal(
         &mut self,
@@ -208,10 +207,7 @@ impl Worksheet {
         n: f64,
         fmt: Option<&Format>,
     ) -> crate::Result<()> {
-        self.cells
-            .entry(row)
-            .or_default()
-            .insert(col, (CellType::Number(n), 0));
+        self.put_cell(row, col, CellType::Number(n));
         if let Some(f) = fmt {
             self.pending_formats.insert((row, col), f.clone());
         }
@@ -226,7 +222,7 @@ impl Worksheet {
         fmt: Option<&Format>,
     ) -> crate::Result<()> {
         let cell = CellType::InlineString(s.to_string());
-        self.cells.entry(row).or_default().insert(col, (cell, 0));
+        self.put_cell(row, col, cell);
         if let Some(f) = fmt {
             self.pending_formats.insert((row, col), f.clone());
         }
@@ -240,10 +236,7 @@ impl Worksheet {
         b: bool,
         fmt: Option<&Format>,
     ) -> crate::Result<()> {
-        self.cells
-            .entry(row)
-            .or_default()
-            .insert(col, (CellType::Bool(b), 0));
+        self.put_cell(row, col, CellType::Bool(b));
         if let Some(f) = fmt {
             self.pending_formats.insert((row, col), f.clone());
         }
@@ -257,10 +250,7 @@ impl Worksheet {
         dt: ExcelDateTime,
         fmt: Option<&Format>,
     ) -> crate::Result<()> {
-        self.cells
-            .entry(row)
-            .or_default()
-            .insert(col, (CellType::DateTime(dt.serial()), 0));
+        self.put_cell(row, col, CellType::DateTime(dt.serial()));
         if let Some(f) = fmt {
             self.pending_formats.insert((row, col), f.clone());
         }

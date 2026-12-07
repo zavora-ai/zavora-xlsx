@@ -154,7 +154,8 @@ impl StreamingWorkbook {
             col,
             &CellType::Formula {
                 text: text.to_string(),
-                cached_number: None,
+                cached: None,
+                pinned: false,
             },
             0,
         );
@@ -485,21 +486,14 @@ impl StreamingSheet {
                 w.text_element("v", &[], v);
                 w.end_tag("c");
             }
-            CellType::Formula {
-                text,
-                cached_number,
-            } => {
-                if xf > 0 {
-                    w.start_tag("c", &[("r", &ref_str), ("s", &xf_s)]);
-                } else {
-                    w.start_tag("c", &[("r", &ref_str)]);
-                }
-                w.text_element("f", &[], text);
-                let n = cached_number.unwrap_or(0.0);
-                let mut v = String::new();
-                let _ = write!(v, "{n}");
-                w.text_element("v", &[], &v);
-                w.end_tag("c");
+            CellType::Formula { text, cached, .. } => {
+                crate::writer::sheet_writer::write_formula_cell(
+                    &mut w,
+                    &ref_str,
+                    xf,
+                    text,
+                    cached.as_ref(),
+                );
             }
             CellType::DateTime(serial) => {
                 let mut v = String::new();
@@ -545,30 +539,25 @@ impl StreamingSheet {
         }
 
         // Conditional formatting rules
-        if !self.conditional_formats.is_empty() {
-            for (i, cf) in self.conditional_formats.iter().enumerate() {
-                let (r1, c1, r2, c2) = cf.range;
-                let sqref = format!(
-                    "{}{}:{}{}",
-                    col_to_letter(c1),
-                    r1 + 1,
-                    col_to_letter(c2),
-                    r2 + 1
-                );
-                let mut w = XmlWriter::new();
-                w.start_tag("conditionalFormatting", &[("sqref", &sqref)]);
-                cf.rule.write_rule(&mut w, (i + 1) as u32, cf.dxf_id);
-                w.end_tag("conditionalFormatting");
-                self.xml_buf.extend_from_slice(&w.into_bytes());
-            }
-        }
+        let mut w = XmlWriter::new();
+        let x14_ids = crate::writer::sheet_writer::write_conditional_formats(
+            &mut w,
+            &self.conditional_formats,
+        );
 
         // Drawing reference (for charts/images)
         if !self.charts.is_empty() || !self.images.is_empty() {
-            let mut w = XmlWriter::new();
             w.empty_tag("drawing", &[("r:id", "rId1")]);
-            self.xml_buf.extend_from_slice(&w.into_bytes());
         }
+
+        // Excel 2010 rule extensions (data bars) close the worksheet
+        crate::writer::sheet_writer::write_ext_lst(
+            &mut w,
+            &self.conditional_formats,
+            &x14_ids,
+            &[],
+        );
+        self.xml_buf.extend_from_slice(&w.into_bytes());
 
         self.xml_buf.extend_from_slice(b"</worksheet>");
     }

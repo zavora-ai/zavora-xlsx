@@ -1,6 +1,6 @@
 // Cell and rich text XML writing
 
-use crate::cell::{CellType, RichText};
+use crate::cell::{CellType, FormulaCache, RichText};
 use crate::utility::{ColNum, RowNum, col_to_letter};
 use crate::worksheet::types::PhoneticRun;
 use crate::xml::xml_writer::XmlWriter;
@@ -68,21 +68,8 @@ pub(crate) fn write_cell_with_phonetic(
             w.text_element("v", &[], v);
             w.end_tag("c");
         }
-        CellType::Formula {
-            text,
-            cached_number,
-        } => {
-            if xf > 0 {
-                w.start_tag("c", &[("r", &ref_str), ("s", &xf_s)]);
-            } else {
-                w.start_tag("c", &[("r", &ref_str)]);
-            }
-            w.text_element("f", &[], text);
-            let n = cached_number.unwrap_or(0.0);
-            let mut v = String::new();
-            let _ = write!(v, "{n}");
-            w.text_element("v", &[], &v);
-            w.end_tag("c");
+        CellType::Formula { text, cached, .. } => {
+            write_formula_cell(w, &ref_str, xf, text, cached.as_ref());
         }
         CellType::ArrayFormula { text, range } | CellType::DynamicFormula { text, range } => {
             if xf > 0 {
@@ -133,6 +120,48 @@ pub(crate) fn write_cell_with_phonetic(
             }
         }
     }
+}
+
+/// Writes a formula cell. The cached result's type sets `t`; without a known result no `<v>`
+/// is written, so no reader takes a stale or invented value for the formula's result.
+pub(crate) fn write_formula_cell(
+    w: &mut XmlWriter,
+    ref_str: &str,
+    xf: u32,
+    text: &str,
+    cached: Option<&FormulaCache>,
+) {
+    let xf_s = xf.to_string();
+    let mut attrs: Vec<(&str, &str)> = vec![("r", ref_str)];
+    if xf > 0 {
+        attrs.push(("s", &xf_s));
+    }
+    let value = match cached {
+        Some(FormulaCache::Number(n)) if n.is_finite() => Some(format!("{n}")),
+        Some(FormulaCache::Number(_)) => {
+            attrs.push(("t", "e"));
+            Some("#NUM!".to_string())
+        }
+        Some(FormulaCache::String(s)) => {
+            attrs.push(("t", "str"));
+            Some(s.clone())
+        }
+        Some(FormulaCache::Bool(b)) => {
+            attrs.push(("t", "b"));
+            Some(if *b { "1" } else { "0" }.to_string())
+        }
+        Some(FormulaCache::Error(e)) => {
+            attrs.push(("t", "e"));
+            Some(e.clone())
+        }
+        None => None,
+    };
+    w.start_tag("c", &attrs);
+    w.text_element("f", &[], text);
+    if let Some(v) = value {
+        w.text_element("v", &[], &v);
+    }
+    w.end_tag("c");
 }
 
 fn write_phonetic_runs(w: &mut XmlWriter, runs: &[PhoneticRun]) {

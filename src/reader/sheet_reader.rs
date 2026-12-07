@@ -234,6 +234,23 @@ pub fn read_sheet_full(
                     }
                 }
             }
+            // `<c r="B2" s="3"/>`: a formatted cell with no value.
+            Event::Empty(e) if e.local_name().as_ref() == b"c" => {
+                let style = get_attr(e.attributes(), b"s")
+                    .and_then(|v| atoi_simd::parse::<u32, false, false>(v).ok())
+                    .unwrap_or(0);
+                if style != 0
+                    && let Some((row, col)) =
+                        get_attr(e.attributes(), b"r").and_then(parse_cell_attr)
+                {
+                    cells.push(RawCell {
+                        row,
+                        col,
+                        value: CellValue::Empty,
+                        xf_index: style,
+                    });
+                }
+            }
             Event::End(e) => match e.local_name().as_ref() {
                 b"v" => {
                     in_v = false;
@@ -251,7 +268,8 @@ pub fn read_sheet_full(
                             sst,
                             styles,
                         );
-                        if !value.is_empty() || !f_text.is_empty() {
+                        // A styled cell without a value is kept so its format survives an edit.
+                        if !value.is_empty() || !f_text.is_empty() || cell_style != 0 {
                             cells.push(RawCell {
                                 row,
                                 col,

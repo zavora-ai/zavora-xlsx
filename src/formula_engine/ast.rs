@@ -48,4 +48,6 @@ pub enum AstNode {
     FunctionCall { name: String, args: Vec<AstNode> },
     /// Array literal `{1,2;3,4}`.
     Array { rows: Vec<Vec<AstNode>> },
+    /// A defined name, resolved by the workbook (e.g. `TaxRate`).
+    Name(String),
 }

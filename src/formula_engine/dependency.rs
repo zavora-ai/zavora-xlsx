@@ -59,6 +59,24 @@ impl DependencyGraph {
         graph
     }
 
+    /// Like [`DependencyGraph::build_from_formulas`], resolving sheet-qualified references
+    /// with `resolve`, which maps a sheet name to its index. A reference to a sheet `resolve`
+    /// does not know adds no dependency.
+    pub fn build_from_formulas_with(
+        formulas: &[(CellAddr, &AstNode)],
+        resolve: &dyn Fn(&str) -> Option<usize>,
+    ) -> Self {
+        let mut graph = Self::new();
+        for &(cell, ast) in formulas {
+            let mut refs = Vec::new();
+            collect_refs_resolved(ast, cell.sheet, resolve, &mut refs);
+            for dep in refs {
+                graph.add_dependency(cell, dep);
+            }
+        }
+        graph
+    }
+
     /// Return a topological sort order (Kahn's algorithm).
     ///
     /// Returns cells in evaluation order: cells with no dependencies first.
@@ -119,6 +137,29 @@ impl DependencyGraph {
         }
     }
 
+    /// The cells Kahn's algorithm can order: with a cycle, every cell outside it and not
+    /// depending on it, in evaluation order.
+    pub fn topological_order_partial(&self) -> Vec<CellAddr> {
+        match self.topological_order() {
+            Ok(order) => order,
+            Err(stuck) => {
+                let stuck: HashSet<CellAddr> = stuck.into_iter().collect();
+                let mut graph = self.clone();
+                graph.edges.retain(|cell, _| !stuck.contains(cell));
+                graph.reverse.retain(|cell, _| !stuck.contains(cell));
+                for deps in graph.reverse.values_mut() {
+                    deps.retain(|d| !stuck.contains(d));
+                }
+                graph.topological_order().unwrap_or_default()
+            }
+        }
+    }
+
+    /// Whether `cell` appears in the graph, as a formula or as a referenced cell.
+    pub fn has_node(&self, cell: CellAddr) -> bool {
+        self.edges.contains_key(&cell) || self.reverse.contains_key(&cell)
+    }
+
     /// Detect cycles using DFS. Returns `Some(cycle)` if a cycle exists.
     pub fn detect_cycle(&self) -> Option<Vec<CellAddr>> {
         self.topological_order().err()
@@ -163,6 +204,63 @@ fn extract_cell_refs(node: &AstNode, default_sheet: usize) -> Vec<CellAddr> {
     let mut refs = Vec::new();
     collect_refs(node, default_sheet, &mut refs);
     refs
+}
+
+/// The most cells one range contributes to the graph; a larger range is left out rather than
+/// expanded cell by cell.
+pub const MAX_RANGE_CELLS: u64 = 1_000_000;
+
+fn collect_refs_resolved(
+    node: &AstNode,
+    sheet: usize,
+    resolve: &dyn Fn(&str) -> Option<usize>,
+    refs: &mut Vec<CellAddr>,
+) {
+    use crate::formula_engine::evaluator::{resolve_area, resolve_cell};
+    match node {
+        AstNode::CellRef { .. } | AstNode::SheetRef { .. } => {
+            if let Some((sheet, row, col)) = resolve_cell(node, resolve, sheet) {
+                refs.push(CellAddr { sheet, row, col });
+            }
+        }
+        AstNode::Range { start, end } => {
+            if let Some(area) = resolve_area(start, end, resolve, sheet)
+                && area.cell_count() <= MAX_RANGE_CELLS
+            {
+                for row in area.first_row..=area.last_row {
+                    for col in area.first_col..=area.last_col {
+                        refs.push(CellAddr {
+                            sheet: area.sheet,
+                            row,
+                            col,
+                        });
+                    }
+                }
+            }
+        }
+        AstNode::BinaryOp { left, right, .. } => {
+            collect_refs_resolved(left, sheet, resolve, refs);
+            collect_refs_resolved(right, sheet, resolve, refs);
+        }
+        AstNode::UnaryOp { operand, .. } => collect_refs_resolved(operand, sheet, resolve, refs),
+        AstNode::FunctionCall { args, .. } => {
+            for arg in args {
+                collect_refs_resolved(arg, sheet, resolve, refs);
+            }
+        }
+        AstNode::Array { rows } => {
+            for cell in rows.iter().flatten() {
+                collect_refs_resolved(cell, sheet, resolve, refs);
+            }
+        }
+        AstNode::Number(_)
+        | AstNode::String(_)
+        | AstNode::Bool(_)
+        | AstNode::Error(_)
+        | AstNode::R1C1Ref { .. }
+        | AstNode::StructuredRef { .. }
+        | AstNode::Name(_) => {}
+    }
 }
 
 fn collect_refs(node: &AstNode, default_sheet: usize, refs: &mut Vec<CellAddr>) {

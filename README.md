@@ -4,7 +4,7 @@ High-performance Rust crate for reading, writing, and editing Excel `.xlsx` file
 
 - **Unified**: Read, write, and edit in one crate — no separate reader/writer dependencies
 - **Fast**: 4 dependencies, ~6.6K lines of Rust, constant-memory streaming mode for large files
-- **Excel-compatible**: Validated against Microsoft Excel with zero repair errors
+- **Excel-compatible**: Workbooks open in Microsoft Excel without a repair prompt (see [Known limitations](#known-limitations))
 - **Ergonomic**: Builder patterns, `impl IntoExcelData`, chainable methods
 
 ## Quick Start
@@ -499,7 +499,22 @@ let count = wb.recalculate()?;                         // Evaluates in dependenc
 println!("Evaluated {} cells", count);                 // 2
 ```
 
-Handles dependency graphs, circular reference detection, and volatile functions (`RAND`, `NOW`, `TODAY`).
+Cross-sheet references (`Sheet1!B2`, `SUM(Sheet1!B2:B4)`) and defined names resolve to their
+cells; text, boolean and error results are cached with their type. A formula the engine cannot
+compute — a function outside its 54 (see `formula_engine::functions::is_supported`; `TODAY`,
+`NOW`, `INDIRECT` and `OFFSET` are left to Excel), an unknown sheet or name, a structured
+reference, an array formula, or a formula depending on one of those or on a circular
+reference — is saved with no cached value rather than a wrong one. Every saved workbook asks
+Excel to recalculate on load (`fullCalcOnLoad`).
+
+`recalculate_report` says which formulas have no result and why:
+
+```rust
+let report = wb.recalculate_report();
+for missing in &report.not_computed {
+    println!("{}!{}: {}", missing.sheet, missing.cell, missing.reason);
+}
+```
 
 ---
 
@@ -553,7 +568,18 @@ onto other cells.
 
 - **61 library tests** covering all features
 - **38 integration tests** (demo suite) validating end-to-end file generation
-- All output files validated in Microsoft Excel with zero repair errors
+- `tests/excel_compat_tests.rs` parses every part of a workbook using every feature and checks
+  that each prefix is declared, each part has a content type and each relationship resolves,
+  with regressions for the parts Excel repaired
+
+### Known limitations
+
+| Feature | Status |
+|---|---|
+| Slicers, timelines, threaded comments | Their parts are written but not linked into the workbook, so Excel does not show them |
+| Map charts | Written without a geography cache; Excel draws the regions from its online map service |
+| Dynamic arrays | `write_dynamic_formula` writes a single-cell array formula; it does not spill |
+| Range formats over 100,000 cells | Only the cells that hold a value when the workbook is saved are formatted |
 
 ```bash
 cargo test                    # Run all tests

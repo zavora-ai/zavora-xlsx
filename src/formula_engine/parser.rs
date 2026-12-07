@@ -158,6 +158,8 @@ impl<'a> Parser<'a> {
 
             Token::StructuredRef { table, column } => Ok(AstNode::StructuredRef { table, column }),
 
+            Token::Name(name) => Ok(AstNode::Name(name)),
+
             Token::Function(name) => {
                 self.expect_token(&Token::OpenParen)?;
                 let mut args = Vec::new();

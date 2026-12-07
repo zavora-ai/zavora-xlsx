@@ -1,6 +1,24 @@
 use crate::format::Format;
 use crate::utility::{ColNum, RowNum};
 
+/// Namespace of the Excel 2010 (`x14`) spreadsheet extensions.
+pub(crate) const X14_NS: &str = "http://schemas.microsoft.com/office/spreadsheetml/2009/9/main";
+
+/// Namespace of the `xm` elements (`xm:f`, `xm:sqref`) inside `x14` extensions.
+pub(crate) const XM_NS: &str = "http://schemas.microsoft.com/office/excel/2006/main";
+
+/// Where a rule is being written: the range it covers and, for a rule with an Excel 2010
+/// extension, the id that ties the `cfRule` to its `x14:cfRule`.
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy)]
+pub struct CfRuleContext<'a> {
+    /// The top-left cell of the rule's range, e.g. `B2`; relative references in the rule's
+    /// formula are relative to it.
+    pub top_left: &'a str,
+    /// The `{GUID}` linking the rule to its `x14:cfRule`, when the rule has one.
+    pub ext_id: Option<&'a str>,
+}
+
 /// Trait for all conditional format types.
 pub trait ConditionalFormat: Send + Sync {
     fn cf_type(&self) -> &str;
@@ -13,6 +31,29 @@ pub trait ConditionalFormat: Send + Sync {
     fn dxf_format(&self) -> Option<&Format> {
         None
     }
+
+    /// Writes the rule knowing its range and extension id. The default ignores both.
+    #[doc(hidden)]
+    fn write_rule_in(
+        &self,
+        w: &mut crate::xml::xml_writer::XmlWriter,
+        priority: u32,
+        dxf_id: Option<u32>,
+        _ctx: &CfRuleContext<'_>,
+    ) {
+        self.write_rule(w, priority, dxf_id);
+    }
+
+    /// Whether the rule has an Excel 2010 `x14:cfRule` in the worksheet's extension list.
+    #[doc(hidden)]
+    fn has_x14_rule(&self) -> bool {
+        false
+    }
+
+    /// Writes the rule's `x14:cfRule` (inside `x14:conditionalFormatting`). Only called when
+    /// [`ConditionalFormat::has_x14_rule`] is true; the `x14` prefix is declared by the caller.
+    #[doc(hidden)]
+    fn write_x14_rule(&self, _w: &mut crate::xml::xml_writer::XmlWriter, _id: &str) {}
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -221,15 +262,12 @@ impl ConditionalFormatDataBar {
     }
 }
 
-impl ConditionalFormat for ConditionalFormatDataBar {
-    fn cf_type(&self) -> &str {
-        "dataBar"
-    }
-    fn write_rule(
+impl ConditionalFormatDataBar {
+    fn write_main_rule(
         &self,
         w: &mut crate::xml::xml_writer::XmlWriter,
         priority: u32,
-        _dxf_id: Option<u32>,
+        ext_id: Option<&str>,
     ) {
         let p = priority.to_string();
         w.start_tag("cfRule", &[("type", "dataBar"), ("priority", &p)]);
@@ -242,15 +280,62 @@ impl ConditionalFormat for ConditionalFormatDataBar {
         );
         w.empty_tag("color", &[("rgb", &hex)]);
         w.end_tag("dataBar");
-        // When gradient is false, emit gradient="0" in extLst to override Excel's default (gradient=true)
-        if !self.gradient {
+        // Solid fill and the other Excel 2010 bar settings live in the worksheet's extension
+        // list; the rule carries only the id of that x14:cfRule.
+        if let Some(id) = ext_id {
             w.start_tag("extLst", &[]);
-            w.start_tag("ext", &[("uri", "{B025F937-C7B1-47D3-B67F-A62EFF666E3E}")]);
-            w.empty_tag("x14:dataBar", &[("gradient", "0")]);
+            w.start_tag(
+                "ext",
+                &[
+                    ("xmlns:x14", X14_NS),
+                    ("uri", "{B025F937-C7B1-47D3-B67F-A62EFF666E3E}"),
+                ],
+            );
+            w.text_element("x14:id", &[], id);
             w.end_tag("ext");
             w.end_tag("extLst");
         }
         w.end_tag("cfRule");
+    }
+}
+
+impl ConditionalFormat for ConditionalFormatDataBar {
+    fn cf_type(&self) -> &str {
+        "dataBar"
+    }
+    fn write_rule(
+        &self,
+        w: &mut crate::xml::xml_writer::XmlWriter,
+        priority: u32,
+        _dxf_id: Option<u32>,
+    ) {
+        self.write_main_rule(w, priority, None);
+    }
+    fn write_rule_in(
+        &self,
+        w: &mut crate::xml::xml_writer::XmlWriter,
+        priority: u32,
+        _dxf_id: Option<u32>,
+        ctx: &CfRuleContext<'_>,
+    ) {
+        self.write_main_rule(w, priority, ctx.ext_id);
+    }
+    fn has_x14_rule(&self) -> bool {
+        true
+    }
+    fn write_x14_rule(&self, w: &mut crate::xml::xml_writer::XmlWriter, id: &str) {
+        w.start_tag("x14:cfRule", &[("type", "dataBar"), ("id", id)]);
+        let mut attrs: Vec<(&str, &str)> = vec![("minLength", "0"), ("maxLength", "100")];
+        if !self.gradient {
+            attrs.push(("gradient", "0"));
+        }
+        w.start_tag("x14:dataBar", &attrs);
+        w.empty_tag("x14:cfvo", &[("type", "autoMin")]);
+        w.empty_tag("x14:cfvo", &[("type", "autoMax")]);
+        w.empty_tag("x14:negativeFillColor", &[("rgb", "FFFF0000")]);
+        w.empty_tag("x14:axisColor", &[("rgb", "FF000000")]);
+        w.end_tag("x14:dataBar");
+        w.end_tag("x14:cfRule");
     }
 }
 
@@ -475,6 +560,44 @@ impl ConditionalFormatText {
     }
 }
 
+impl ConditionalFormatText {
+    fn write_text_rule(
+        &self,
+        w: &mut crate::xml::xml_writer::XmlWriter,
+        priority: u32,
+        dxf_id: Option<u32>,
+        cell: &str,
+    ) {
+        let p = priority.to_string();
+        let d = dxf_id.map(|id| id.to_string());
+        let cf_type = self.cf_type();
+        let mut attrs: Vec<(&str, &str)> =
+            vec![("type", cf_type), ("priority", &p), ("text", &self.text)];
+        if let Some(ref ds) = d {
+            attrs.push(("dxfId", ds));
+        }
+        let op_str = match self.operator {
+            TextOperator::Contains => "containsText",
+            TextOperator::NotContains => "notContains",
+            TextOperator::BeginsWith => "beginsWith",
+            TextOperator::EndsWith => "endsWith",
+        };
+        attrs.push(("operator", op_str));
+        w.start_tag("cfRule", &attrs);
+        // Excel evaluates the formula for the range's top-left cell and shifts it for the rest.
+        let quoted = self.text.replace('"', "\"\"");
+        let len = self.text.chars().count();
+        let formula = match self.operator {
+            TextOperator::Contains => format!("NOT(ISERROR(SEARCH(\"{quoted}\",{cell})))"),
+            TextOperator::NotContains => format!("ISERROR(SEARCH(\"{quoted}\",{cell}))"),
+            TextOperator::BeginsWith => format!("LEFT({cell},{len})=\"{quoted}\""),
+            TextOperator::EndsWith => format!("RIGHT({cell},{len})=\"{quoted}\""),
+        };
+        w.text_element("formula", &[], &formula);
+        w.end_tag("cfRule");
+    }
+}
+
 impl ConditionalFormat for ConditionalFormatText {
     fn cf_type(&self) -> &str {
         match self.operator {
@@ -493,31 +616,16 @@ impl ConditionalFormat for ConditionalFormatText {
         priority: u32,
         dxf_id: Option<u32>,
     ) {
-        let p = priority.to_string();
-        let d = dxf_id.map(|id| id.to_string());
-        let cf_type = self.cf_type();
-        let mut attrs: Vec<(&str, &str)> =
-            vec![("type", cf_type), ("priority", &p), ("text", &self.text)];
-        if let Some(ref ds) = d {
-            attrs.push(("dxfId", ds));
-        }
-        let op_str = match self.operator {
-            TextOperator::Contains => "containsText",
-            TextOperator::NotContains => "notContains",
-            TextOperator::BeginsWith => "beginsWith",
-            TextOperator::EndsWith => "endsWith",
-        };
-        attrs.push(("operator", op_str));
-        w.start_tag("cfRule", &attrs);
-        // Excel requires a formula for text rules — use placeholder A1
-        let formula = match self.operator {
-            TextOperator::Contains => format!("NOT(ISERROR(SEARCH(\"{}\",A1)))", self.text),
-            TextOperator::NotContains => format!("ISERROR(SEARCH(\"{}\",A1))", self.text),
-            TextOperator::BeginsWith => format!("LEFT(A1,{})=\"{}\"", self.text.len(), self.text),
-            TextOperator::EndsWith => format!("RIGHT(A1,{})=\"{}\"", self.text.len(), self.text),
-        };
-        w.text_element("formula", &[], &formula);
-        w.end_tag("cfRule");
+        self.write_text_rule(w, priority, dxf_id, "A1");
+    }
+    fn write_rule_in(
+        &self,
+        w: &mut crate::xml::xml_writer::XmlWriter,
+        priority: u32,
+        dxf_id: Option<u32>,
+        ctx: &CfRuleContext<'_>,
+    ) {
+        self.write_text_rule(w, priority, dxf_id, ctx.top_left);
     }
 }
 

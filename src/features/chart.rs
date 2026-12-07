@@ -414,7 +414,8 @@ impl ChartSeries {
         self.dash_style = Some(style);
         self
     }
-    /// Set a gradient fill for the series (list of (color, position) pairs).
+    /// Set a gradient fill for the series (list of (color, position) pairs). A position is a
+    /// fraction of the fill's length, from `0.0` to `1.0`; values outside are clamped.
     pub fn set_gradient(&mut self, stops: Vec<([u8; 3], f64)>) -> &mut Self {
         self.gradient = Some(stops);
         self

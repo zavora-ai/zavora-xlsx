@@ -85,6 +85,7 @@ fn write_node(node: &AstNode, out: &mut String) {
             out.push('!');
             write_node(inner, out);
         }
+        AstNode::Name(name) => out.push_str(name),
         AstNode::StructuredRef { table, column } => {
             out.push_str(table);
             out.push('[');

@@ -109,8 +109,8 @@ pub use format::{
 pub use properties::DocProperties;
 pub use properties::{CustomProperty, CustomPropertyValue};
 pub use workbook::{
-    CalcMode, ChartSheet, DefinedName, DefinedNameScope, Workbook, WorkbookContentType,
-    WorkbookProtection,
+    CalcMode, ChartSheet, DefinedName, DefinedNameScope, NotComputed, RecalcReport, Workbook,
+    WorkbookContentType, WorkbookProtection,
 };
 pub use worksheet::{
     AdvancedFilterColumn, Comment, FilterRule, FormControl, Hyperlink, Orientation, PhoneticRun,

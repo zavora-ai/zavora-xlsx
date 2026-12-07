@@ -248,9 +248,12 @@ fn test_histogram_chart_xml_structure() {
     let xml_str = String::from_utf8(xml).unwrap();
 
     assert!(xml_str.contains("cx:chartSpace"));
-    assert!(xml_str.contains("layoutId=\"histogram\""));
-    assert!(xml_str.contains("cx:binning"));
-    assert!(xml_str.contains("binCount"));
+    // Excel has no "histogram" layout: a histogram is a binned clusteredColumn series.
+    assert!(xml_str.contains("layoutId=\"clusteredColumn\""));
+    assert!(!xml_str.contains("layoutId=\"histogram\""));
+    assert!(
+        xml_str.contains("<cx:binning intervalClosed=\"r\"><cx:binCount val=\"3\"/></cx:binning>")
+    );
     assert!(xml_str.contains("Test Histogram"));
 }
 
@@ -265,8 +268,8 @@ fn test_pareto_chart_xml_structure() {
     let xml = zavora_xlsx::writer::chartex_writer::write_chartex_generic_xml(&cex, 1);
     let xml_str = String::from_utf8(xml).unwrap();
 
-    assert!(xml_str.contains("layoutId=\"paretoLine\""));
-    assert!(xml_str.contains("binWidth"));
+    assert!(xml_str.contains("layoutId=\"paretoLine\" ownerIdx=\"0\""));
+    assert!(xml_str.contains("<cx:binSize val=\"10\"/>"));
 }
 
 // ── Task 31.4: Box & Whisker Chart ──
@@ -361,8 +364,8 @@ fn test_map_chart_creation_and_xml() {
     assert!(xml_str.contains("layoutId=\"regionMap\""));
     assert!(xml_str.contains("cx:geography"));
     assert!(xml_str.contains("Powered by Bing"));
-    assert!(xml_str.contains("cx:level"));
-    assert!(xml_str.contains("val=\"country\""));
+    assert!(xml_str.contains("viewedRegionType=\"countryRegionList\""));
+    assert!(!xml_str.contains("cx:level"));
 
     // Verify title and series name
     assert!(xml_str.contains("Sales by Country"));
@@ -387,7 +390,7 @@ fn test_map_chart_region_level() {
     let xml_str = String::from_utf8(xml).unwrap();
 
     // Verify region-level granularity
-    assert!(xml_str.contains("val=\"region\""));
+    assert!(xml_str.contains("viewedRegionType=\"dataOnly\""));
     assert!(xml_str.contains("California"));
     assert!(xml_str.contains("Texas"));
 }
