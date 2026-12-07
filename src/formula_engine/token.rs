@@ -91,6 +91,9 @@ pub enum Token {
     ArrayClose,
     /// Semicolon (array row separator).
     Semicolon,
+    /// A defined name (e.g. `TaxRate`): an identifier that is not a cell reference, function
+    /// or boolean.
+    Name(String),
 }
 
 /// Error returned by the formula tokenizer.
@@ -466,14 +469,9 @@ fn parse_identifier(
         return Ok(token);
     }
 
-    // If nothing else matches, treat as a function name (without parens)
-    // or a named range
-    Ok(Token::CellRef {
-        col: 0,
-        row: 0,
-        abs_col: false,
-        abs_row: false,
-    })
+    // Anything else is a defined name; it was once read as A1, which made `SUM(Amounts)`
+    // sum the wrong cell.
+    Ok(Token::Name(ident))
 }
 
 /// Try to parse a string as an A1-style cell reference.

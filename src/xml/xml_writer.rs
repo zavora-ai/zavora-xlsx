@@ -67,6 +67,17 @@ impl XmlWriter {
     }
 }
 
+/// Characters XML 1.0 does not allow, written the way Excel writes them (`_x0007_`), so a
+/// control character in a cell cannot make the part malformed.
+fn push_invalid_char(buf: &mut String, c: char) -> bool {
+    let code = c as u32;
+    let invalid = matches!(code, 0x00..=0x08 | 0x0B | 0x0C | 0x0E..=0x1F | 0xFFFE | 0xFFFF);
+    if invalid {
+        let _ = write!(buf, "_x{code:04X}_");
+    }
+    invalid
+}
+
 fn escape_attr_into(buf: &mut String, s: &str) {
     for c in s.chars() {
         match c {
@@ -74,6 +85,7 @@ fn escape_attr_into(buf: &mut String, s: &str) {
             '<' => buf.push_str("&lt;"),
             '>' => buf.push_str("&gt;"),
             '"' => buf.push_str("&quot;"),
+            c if push_invalid_char(buf, c) => {}
             _ => buf.push(c),
         }
     }
@@ -85,6 +97,7 @@ fn escape_text_into(buf: &mut String, s: &str) {
             '&' => buf.push_str("&amp;"),
             '<' => buf.push_str("&lt;"),
             '>' => buf.push_str("&gt;"),
+            c if push_invalid_char(buf, c) => {}
             _ => buf.push(c),
         }
     }

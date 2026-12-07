@@ -51,6 +51,18 @@ pub fn write_workbook_rels_with_chartsheets(
     has_vba: bool,
     pivot_count: usize,
 ) -> Vec<u8> {
+    write_workbook_rels_with_extras(sheet_count, chartsheet_count, has_vba, pivot_count, &[])
+}
+
+/// Like [`write_workbook_rels_with_chartsheets`], followed by `extras` as
+/// `(relationship type, target)` pairs, numbered after the pivot caches.
+pub fn write_workbook_rels_with_extras(
+    sheet_count: usize,
+    chartsheet_count: usize,
+    has_vba: bool,
+    pivot_count: usize,
+    extras: &[(&str, &str)],
+) -> Vec<u8> {
     let mut rels: Vec<(String, &str, String)> = Vec::new();
     for i in 0..sheet_count {
         rels.push((
@@ -95,6 +107,10 @@ pub fn write_workbook_rels_with_chartsheets(
     for i in 0..pivot_count {
         next += 1;
         rels.push((format!("rId{next}"), "http://schemas.openxmlformats.org/officeDocument/2006/relationships/pivotCacheDefinition", format!("pivotCache/pivotCacheDefinition{}.xml", i + 1)));
+    }
+    for &(rel_type, target) in extras {
+        next += 1;
+        rels.push((format!("rId{next}"), rel_type, target.to_string()));
     }
 
     let refs: Vec<(&str, &str, &str)> = rels

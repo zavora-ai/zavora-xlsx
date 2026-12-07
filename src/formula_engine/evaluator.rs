@@ -96,6 +96,68 @@ fn format_number(n: f64) -> String {
 pub trait CellContext {
     /// Get the value of a cell. Returns `Value::Empty` if the cell is blank.
     fn get_cell(&self, sheet: usize, row: u32, col: u16) -> Value;
+
+    /// The index of the sheet called `name` (compared case-insensitively, as Excel does).
+    ///
+    /// The default knows no sheets, so a sheet-qualified reference such as `Sheet2!A1`
+    /// evaluates to `#REF!` rather than to a cell of the formula's own sheet.
+    fn sheet_index(&self, _name: &str) -> Option<usize> {
+        None
+    }
+}
+
+/// A rectangular block of cells on one sheet, with inclusive bounds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Area {
+    pub sheet: usize,
+    pub first_row: u32,
+    pub first_col: u16,
+    pub last_row: u32,
+    pub last_col: u16,
+}
+
+impl Area {
+    /// The number of cells in the area.
+    pub fn cell_count(&self) -> u64 {
+        u64::from(self.last_row - self.first_row + 1)
+            * u64::from(self.last_col - self.first_col + 1)
+    }
+}
+
+/// The sheet, row and column a reference node points at: a cell reference evaluates on
+/// `current_sheet`, a sheet-qualified one on the sheet `resolve` finds for its name.
+pub fn resolve_cell(
+    node: &AstNode,
+    resolve: &dyn Fn(&str) -> Option<usize>,
+    current_sheet: usize,
+) -> Option<(usize, u32, u16)> {
+    match node {
+        AstNode::CellRef { col, row, .. } => Some((current_sheet, *row, *col)),
+        AstNode::SheetRef { sheet, inner } => resolve_cell(inner, resolve, resolve(sheet)?),
+        _ => None,
+    }
+}
+
+/// The area a range `start:end` covers. Both ends must resolve to cells on the same sheet;
+/// `Sheet1!A1:B2` parses as a sheet-qualified start and a plain end on that sheet.
+pub fn resolve_area(
+    start: &AstNode,
+    end: &AstNode,
+    resolve: &dyn Fn(&str) -> Option<usize>,
+    current_sheet: usize,
+) -> Option<Area> {
+    let (sheet, r1, c1) = resolve_cell(start, resolve, current_sheet)?;
+    let (end_sheet, r2, c2) = resolve_cell(end, resolve, sheet)?;
+    if end_sheet != sheet {
+        return None;
+    }
+    Some(Area {
+        sheet,
+        first_row: r1.min(r2),
+        first_col: c1.min(c2),
+        last_row: r1.max(r2),
+        last_col: c1.max(c2),
+    })
 }
 
 /// A simple in-memory context for testing.
@@ -138,39 +200,30 @@ pub fn evaluate(node: &AstNode, ctx: &dyn CellContext, current_sheet: usize) -> 
 
         AstNode::CellRef { col, row, .. } => ctx.get_cell(current_sheet, *row, *col),
 
-        AstNode::SheetRef { inner, .. } => {
-            // For now, evaluate in current sheet (full impl would resolve sheet name)
-            evaluate(inner, ctx, current_sheet)
-        }
+        AstNode::SheetRef { sheet, inner } => match ctx.sheet_index(sheet) {
+            Some(index) => evaluate(inner, ctx, index),
+            None => Value::Error(ErrorKind::Ref),
+        },
 
         AstNode::Range { start, end } => {
-            // Expand range to array of values
-            if let (
-                AstNode::CellRef {
-                    col: c1, row: r1, ..
-                },
-                AstNode::CellRef {
-                    col: c2, row: r2, ..
-                },
-            ) = (start.as_ref(), end.as_ref())
-            {
-                let min_r = (*r1).min(*r2);
-                let max_r = (*r1).max(*r2);
-                let min_c = (*c1).min(*c2);
-                let max_c = (*c1).max(*c2);
-                let mut rows = Vec::new();
-                for r in min_r..=max_r {
-                    let mut row = Vec::new();
-                    for c in min_c..=max_c {
-                        row.push(ctx.get_cell(current_sheet, r, c));
+            match resolve_area(start, end, &|name| ctx.sheet_index(name), current_sheet) {
+                Some(area) => {
+                    let mut rows = Vec::new();
+                    for r in area.first_row..=area.last_row {
+                        let mut row = Vec::new();
+                        for c in area.first_col..=area.last_col {
+                            row.push(ctx.get_cell(area.sheet, r, c));
+                        }
+                        rows.push(row);
                     }
-                    rows.push(row);
+                    Value::Array(rows)
                 }
-                Value::Array(rows)
-            } else {
-                Value::Error(ErrorKind::Ref)
+                None => Value::Error(ErrorKind::Ref),
             }
         }
+
+        // A name the caller did not resolve to its definition.
+        AstNode::Name(_) => Value::Error(ErrorKind::Name),
 
         AstNode::UnaryOp { op, operand } => {
             let val = evaluate(operand, ctx, current_sheet);

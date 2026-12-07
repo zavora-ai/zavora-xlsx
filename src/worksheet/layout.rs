@@ -7,6 +7,38 @@ use crate::format::{Format, IntoColor};
 use crate::utility::{ColNum, RowNum};
 use std::collections::BTreeMap;
 
+/// The `ignoredError` attribute for an error kind given in Excel's spelling
+/// (`numberStoredAsText`) or snake case (`number_stored_as_text`); `None` for an unknown kind.
+///
+/// # Example
+///
+/// ```
+/// use zavora_xlsx::worksheet::ignored_error_attribute;
+///
+/// assert_eq!(ignored_error_attribute("number_stored_as_text"), Some("numberStoredAsText"));
+/// assert_eq!(ignored_error_attribute("formulaRange"), Some("formulaRange"));
+/// assert_eq!(ignored_error_attribute("typo"), None);
+/// ```
+pub fn ignored_error_attribute(kind: &str) -> Option<&'static str> {
+    const KINDS: &[&str] = &[
+        "evalError",
+        "twoDigitTextYear",
+        "numberStoredAsText",
+        "formula",
+        "formulaRange",
+        "unlockedFormula",
+        "emptyCellReference",
+        "listDataValidation",
+        "calculatedColumn",
+    ];
+    let folded: String = kind
+        .chars()
+        .filter(|c| *c != '_')
+        .flat_map(char::to_lowercase)
+        .collect();
+    KINDS.iter().copied().find(|k| k.to_lowercase() == folded)
+}
+
 impl Worksheet {
     pub fn set_column_width(&mut self, col: ColNum, width: f64) -> crate::Result<&mut Self> {
         self.col_widths.insert(col, width);
@@ -203,9 +235,17 @@ impl Worksheet {
         self.top_left_cell = Some((row, col));
         self
     }
+    /// Hides Excel's error indicator of one kind on `range` (e.g. `A1:A20`).
+    ///
+    /// `error_type` is one of the `ignoredError` attributes, in Excel's spelling or in
+    /// snake case: `numberStoredAsText` (`number_stored_as_text`), `evalError`,
+    /// `twoDigitTextYear`, `formula`, `formulaRange`, `unlockedFormula`,
+    /// `emptyCellReference`, `listDataValidation` or `calculatedColumn`. Use
+    /// [`ignored_error_attribute`] to check a value first: an unknown kind is not written.
     pub fn ignore_error(&mut self, error_type: &str, range: &str) -> &mut Self {
+        let kind = ignored_error_attribute(error_type).unwrap_or(error_type);
         self.ignored_errors
-            .push((error_type.to_string(), range.to_string()));
+            .push((kind.to_string(), range.to_string()));
         self.dirty = true;
         self
     }

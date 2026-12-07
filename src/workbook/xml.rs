@@ -123,6 +123,9 @@ impl Workbook {
         if !all_names.is_empty() {
             w.start_tag("definedNames", &[]);
             for (name, formula, local_sheet) in &all_names {
+                // The stored form has no leading '=': Excel removes a name written with one.
+                let formula = formula.trim();
+                let formula = formula.strip_prefix('=').unwrap_or(formula);
                 if let Some(idx) = local_sheet {
                     let ids = idx.to_string();
                     w.text_element(
@@ -199,6 +202,8 @@ pub(crate) fn write_content_types_full(
     has_persons: bool,
     custom_xml_count: usize,
     has_custom_props: bool,
+    has_form_controls: bool,
+    has_connections: bool,
 ) -> Vec<u8> {
     let mut w = XmlWriter::new();
     w.declaration();
@@ -361,7 +366,7 @@ pub(crate) fn write_content_types_full(
             ],
         );
     }
-    if !sheets_with_comments.is_empty() {
+    if !sheets_with_comments.is_empty() || has_form_controls {
         w.empty_tag(
             "Default",
             &[
@@ -498,7 +503,7 @@ pub(crate) fn write_content_types_full(
             ],
         );
         // Drawing for chart sheet
-        let drawing_idx = sheets_with_drawings.len() + cs_idx;
+        let drawing_idx = sheet_count + cs_idx;
         let drawing_part = format!("/xl/drawings/drawing{drawing_idx}.xml");
         w.empty_tag(
             "Override",
@@ -566,6 +571,18 @@ pub(crate) fn write_content_types_full(
             ],
         );
     }
+    if has_connections {
+        w.empty_tag(
+            "Override",
+            &[
+                ("PartName", "/xl/connections.xml"),
+                (
+                    "ContentType",
+                    "application/vnd.openxmlformats-officedocument.spreadsheetml.connections+xml",
+                ),
+            ],
+        );
+    }
     // Custom document properties
     if has_custom_props {
         w.empty_tag(
@@ -583,9 +600,7 @@ pub(crate) fn write_content_types_full(
     w.into_bytes()
 }
 
-pub(crate) fn write_root_rels(has_props: bool) -> Vec<u8> {
-    // Note: custom properties relationship is added via passthrough or content types.
-    // The root rels only needs the core relationships.
+pub(crate) fn write_root_rels(has_props: bool, has_custom_props: bool) -> Vec<u8> {
     let mut rels = vec![(
         "rId1",
         "http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument",
@@ -598,6 +613,13 @@ pub(crate) fn write_root_rels(has_props: bool) -> Vec<u8> {
             "docProps/core.xml",
         ));
         rels.push(("rId3", "http://schemas.openxmlformats.org/officeDocument/2006/relationships/extended-properties", "docProps/app.xml"));
+    }
+    if has_custom_props {
+        rels.push((
+            "rId4",
+            "http://schemas.openxmlformats.org/officeDocument/2006/relationships/custom-properties",
+            "docProps/custom.xml",
+        ));
     }
     rel_writer::write_rels(&rels)
 }

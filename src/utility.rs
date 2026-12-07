@@ -75,8 +75,31 @@ pub fn parse_cell_ref(s: &str) -> crate::Result<(RowNum, ColNum)> {
 }
 
 /// Parse "A1:C3" → (start_row, start_col, end_row, end_col).
+///
+/// A single cell (`"B2"`) is the one-cell range `B2:B2`, `$` markers are ignored, and the
+/// corners may be given in either order (`"C3:A1"` is `A1:C3`).
+///
+/// # Example
+///
+/// ```
+/// use zavora_xlsx::utility::parse_range_ref;
+///
+/// assert_eq!(parse_range_ref("A1:C3")?, (0, 0, 2, 2));
+/// assert_eq!(parse_range_ref("B2")?, (1, 1, 1, 1));
+/// assert_eq!(parse_range_ref("$C$3:$A$1")?, (0, 0, 2, 2));
+/// # Ok::<(), zavora_xlsx::Error>(())
+/// ```
+///
+/// # Errors
+///
+/// Returns [`crate::Error::InvalidRange`] when either corner is not a cell reference inside
+/// the sheet.
 pub fn parse_range_ref(s: &str) -> crate::Result<(RowNum, ColNum, RowNum, ColNum)> {
-    parse_range(s).ok_or_else(|| crate::Error::InvalidRange(format!("invalid range '{s}'")))
+    let invalid = || crate::Error::InvalidRange(format!("invalid range '{s}'"));
+    let (a, b) = s.split_once(':').unwrap_or((s, s));
+    let (r1, c1) = parse_cell_ref(a).map_err(|_| invalid())?;
+    let (r2, c2) = parse_cell_ref(b).map_err(|_| invalid())?;
+    Ok((r1.min(r2), c1.min(c2), r1.max(r2), c1.max(c2)))
 }
 
 /// Parse "A1:B5" into (r1, c1, r2, c2) 0-based. Returns None on failure.

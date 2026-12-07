@@ -178,7 +178,45 @@ pub fn write_form_controls_vml(
     buf.extend_from_slice(
         b"<o:shapelayout v:ext=\"edit\"><o:idmap v:ext=\"edit\" data=\"1\"/></o:shapelayout>",
     );
+    write_control_shapes(&mut buf, controls);
+    buf.extend_from_slice(b"</xml>");
+    buf
+}
 
+/// VML drawing for a sheet with both comments and form controls: a sheet has one legacy
+/// drawing, so both kinds of shape go in it.
+pub fn write_vml_drawing_with_controls(
+    comments: &[Comment],
+    controls: &[(
+        crate::utility::RowNum,
+        crate::utility::ColNum,
+        crate::worksheet::FormControl,
+    )],
+) -> Vec<u8> {
+    let mut buf = write_vml_drawing(comments);
+    // Drop the closing tag, add the controls, close again.
+    buf.truncate(buf.len() - b"</xml>".len());
+    write_control_shapes(&mut buf, controls);
+    buf.extend_from_slice(b"</xml>");
+    buf
+}
+
+/// Text for VML element content and attribute values, escaped.
+fn vml_escape(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+fn write_control_shapes(
+    buf: &mut Vec<u8>,
+    controls: &[(
+        crate::utility::RowNum,
+        crate::utility::ColNum,
+        crate::worksheet::FormControl,
+    )],
+) {
     for (i, (row, col, control)) in controls.iter().enumerate() {
         let id = 2048 + i;
         let col = *col as u32;
@@ -189,8 +227,9 @@ pub fn write_form_controls_vml(
                 checked,
                 cell_link,
             } => {
+                let text = vml_escape(text);
                 let checked_val = if *checked { "Checked" } else { "Unchecked" };
-                let fmla_link = cell_link.as_deref().unwrap_or("");
+                let fmla_link = vml_escape(cell_link.as_deref().unwrap_or(""));
                 buf.extend_from_slice(format!(
                     "<v:shape id=\"_x0000_s{id}\" type=\"#_x0000_t201\" style=\"position:absolute;width:72pt;height:18pt;z-index:{i}\">\
                      <v:textbox><div>{text}</div></v:textbox>\
@@ -212,7 +251,7 @@ pub fn write_form_controls_vml(
                 cell_link,
             } => {
                 let sel = selected_index.unwrap_or(0);
-                let fmla_link = cell_link.as_deref().unwrap_or("");
+                let fmla_link = vml_escape(cell_link.as_deref().unwrap_or(""));
                 let _ = items; // Items are typically linked via a range
                 buf.extend_from_slice(format!(
                     "<v:shape id=\"_x0000_s{id}\" type=\"#_x0000_t201\" style=\"position:absolute;width:108pt;height:18pt;z-index:{i}\">\
@@ -229,7 +268,8 @@ pub fn write_form_controls_vml(
                 buf.extend_from_slice(b"</x:ClientData></v:shape>");
             }
             crate::worksheet::FormControl::Button { text, macro_name } => {
-                let macro_attr = macro_name.as_deref().unwrap_or("");
+                let text = vml_escape(text);
+                let macro_attr = vml_escape(macro_name.as_deref().unwrap_or(""));
                 buf.extend_from_slice(format!(
                     "<v:shape id=\"_x0000_s{id}\" type=\"#_x0000_t201\" style=\"position:absolute;width:72pt;height:24pt;z-index:{i}\">\
                      <v:textbox><div>{text}</div></v:textbox>\
@@ -247,7 +287,7 @@ pub fn write_form_controls_vml(
                 increment,
                 cell_link,
             } => {
-                let fmla_link = cell_link.as_deref().unwrap_or("");
+                let fmla_link = vml_escape(cell_link.as_deref().unwrap_or(""));
                 buf.extend_from_slice(format!(
                     "<v:shape id=\"_x0000_s{id}\" type=\"#_x0000_t201\" style=\"position:absolute;width:18pt;height:36pt;z-index:{i}\">\
                      <x:ClientData ObjectType=\"Spin\">\
@@ -265,6 +305,4 @@ pub fn write_form_controls_vml(
             }
         }
     }
-    buf.extend_from_slice(b"</xml>");
-    buf
 }

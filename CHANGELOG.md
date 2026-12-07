@@ -28,11 +28,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `Workbook::save_to_buffer_with_content_type` is public, so a caller can choose the package
   type (`.xlsx`, `.xlsm`, `.xltx`, `.xltm`) and write the bytes itself.
+- `Workbook::recalculate_report` returns a `RecalcReport`: how many formulas were computed, and
+  each formula left without a result (`NotComputed`: sheet, cell, reason), circular references
+  included.
+- `workbook::validate_defined_name` checks a name against Excel's rules;
+  `worksheet::ignored_error_attribute` maps an error kind to its `ignoredError` attribute.
+- Formula engine: `CellContext::sheet_index` (default `None`), `resolve_cell`, `resolve_area`
+  and `Area`, `recalculate_except` with `RecalcOutcome`, `MutableCellContext::clear_result`,
+  `DependencyGraph::build_from_formulas_with`, `topological_order_partial` and `has_node`, and
+  `functions::is_supported`.
+- `rel_writer::write_workbook_rels_with_extras`.
 
 ### Changed
 
-- **Breaking:** `Error::Zip` now carries `zip` 9's `ZipError`. This is the only public type
-  that changes, and it is why this release is 0.2.0.
+- **Breaking:** `Error::Zip` now carries `zip` 9's `ZipError`.
+- **Breaking:** `formula_engine::Token` and `AstNode` gain a `Name` variant for defined names,
+  which were tokenized as cell `A1`.
+- A sheet-qualified reference evaluates on the sheet it names; a `CellContext` that resolves no
+  sheet names (the default) gives `#REF!` instead of reading the formula's own sheet.
+- `formula_engine::recalculate` evaluates every formula outside a circular reference before
+  returning `CircularRefError`, and `Workbook::recalculate` delegates to
+  `recalculate_report`, so cross-sheet references, defined names and text results are computed.
+- `utility::parse_range_ref` accepts a single cell (`B2` is `B2:B2`) and corners in either order.
+- Defined names are stored without a leading `=` (`define_name`, `define_name_scoped`,
+  `add_named_range`, `update_named_range`, and on save); `add_named_range` refuses invalid names,
+  empty formulas and duplicates compared case-insensitively.
+- `Worksheet::cell_format` returns formats set in this session before they are saved.
 - Opening a workbook for editing now returns `Error::Zip` when an entry's name
   cannot be decoded, instead of leaving that part out of the next save. On the
   read path such an entry is skipped.
@@ -42,6 +63,69 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `zavora-xlsx-cli` 0.1.2 depends on zavora-xlsx 0.2.
 
 ### Fixed
+
+Parts Microsoft Excel repaired or removed on open:
+
+- A data bar wrote `<x14:dataBar>` in its rule without declaring `x14`; Excel replaced the
+  sheet, losing its data. Data bars are written the Excel 2010 way: an `x14:id` in the rule and
+  an `x14:cfRule` in the sheet's `extLst`, each `ext` declaring its prefixes. Sparklines share
+  that `extLst`.
+- A chart sheet's drawing was numbered from the count of worksheets with drawings, so with a
+  drawing on any sheet but the first, two parts had the same name and the save failed. Chart
+  sheet drawings are numbered after all worksheets.
+- Pivot tables on more than one sheet wrote the same part names; with a chart sheet, a pivot
+  table's `cacheId` did not match the workbook's. Pivot parts are numbered across the workbook.
+- A defined name stored with a leading `=` was removed by Excel.
+- Histograms used a `histogram` layout Excel does not have, and binning children it does not
+  accept (`binWidth`, both children at once); they are `clusteredColumn` series with
+  `binSize` or `binCount`, and a Pareto chart adds a `paretoLine` series on a percentage axis.
+- Map charts wrote `cx:geoProjection` and `cx:level` elements; the projection and region type
+  are attributes of `cx:geography`.
+- Chart gradient stop positions above 1.0 were written past 100%; they are clamped.
+- `ignoredErrors` was written after `extLst` and used the attribute name it was given; it is
+  written before the drawing, with Excel's attribute name, and unknown kinds are dropped.
+- A sheet with form controls and no comments pointed at a comments part that did not exist.
+- A sheet with both notes and form controls lost its form controls: a sheet has one legacy
+  drawing, and it now holds both kinds of shape.
+- Form-control text, cell links and macro names were written into VML unescaped, so a `&` or
+  `<` made the drawing malformed.
+- Control characters XML 1.0 does not allow (`U+0000`–`U+001F` apart from tab, line feed and
+  carriage return) are written the way Excel writes them (`_x0007_`); they made the part
+  malformed.
+- Connections, custom XML parts and custom document properties were written without the
+  relationships that make Excel read them; a connection lacked the required
+  `refreshedVersion`, and custom XML item ids were not GUIDs.
+
+Formula results:
+
+- Defined names and sheet-qualified references resolve to their own cells, so
+  `=SUM(Amounts)` and `=Sheet1!B2` no longer cache the value of the formula sheet's `A1`/`B2`,
+  and cross-sheet `SUMIF`s no longer form a false circular reference that left every formula
+  at 0.
+- A formula without a known result is written without `<v>`; it was written as 0. Formulas the
+  engine cannot compute, and those depending on them or on a circular reference, get no
+  result; a result given with `write_formula_with_result` is kept.
+- Text, boolean and error results are cached with their type (`t="str"`, `t="b"`, `t="e"`); a
+  text result replaced the formula with a constant.
+- Formulas that reference no cell (`=PI()*2`) are computed; they were never evaluated.
+- Strings were read as empty after a save, which also emptied text criteria in the next
+  recalculation.
+
+Formats:
+
+- A range format reached only the cells that held a value when the workbook was saved, so a
+  fill or border on cells not yet written was lost. The empty cells of a range up to 100,000
+  cells are formatted too.
+- `Worksheet::cell_format` returned nothing for a format set in this session once the workbook
+  was saved.
+- Writing a value into a formatted cell reset its format: `write`, `write_formula` and the other
+  writers keep the cell's format unless one is given.
+- An opened sheet dropped its formatted empty cells (`<c r="B2" s="3"/>`), so editing any cell
+  of the sheet removed borders and fills from its blank cells.
+- A text conditional format's formula referred to `A1` instead of its range's first cell, did
+  not double quotes in the text, and counted the text's length in bytes.
+
+Earlier fixes:
 
 - A worksheet's relationships (hyperlinks, comments, drawings, tables) are read from the
   relationships part of the sheet's own part, not from the part numbered by its position.

@@ -15,12 +15,13 @@ pub mod token;
 pub use ast::AstNode;
 pub use dependency::{CellAddr, DependencyGraph};
 pub use evaluator::{
-    ArrayResult, CellContext, ErrorKind, SimpleContext, SpillResult, Value, evaluate,
-    evaluate_array, evaluate_dynamic_array,
+    Area, ArrayResult, CellContext, ErrorKind, SimpleContext, SpillResult, Value, evaluate,
+    evaluate_array, evaluate_dynamic_array, resolve_area, resolve_cell,
 };
 pub use parser::parse;
 pub use printer::print_formula;
 pub use recalc::{
-    CircularRefError, MutableCellContext, MutableSimpleContext, is_volatile, recalculate,
+    CircularRefError, MutableCellContext, MutableSimpleContext, RecalcOutcome, is_volatile,
+    recalculate, recalculate_except,
 };
 pub use token::{Op, Token, tokenize};

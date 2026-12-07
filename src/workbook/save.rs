@@ -142,6 +142,7 @@ impl Workbook {
         let mut total_tables = 0usize;
         let mut sheets_with_drawings = Vec::new();
         let mut sheets_with_comments = Vec::new();
+        let mut has_form_controls = false;
         let mut image_extensions: Vec<String> = Vec::new();
 
         for (i, ws) in self.worksheets.iter().enumerate() {
@@ -154,11 +155,11 @@ impl Workbook {
             if has_drawing {
                 sheets_with_drawings.push(i);
             }
-            if !ws.comments.is_empty()
-                || !ws.form_controls.is_empty()
-                || ws.original_legacy_drawing_rid.is_some()
-            {
+            if !ws.comments.is_empty() || ws.original_legacy_drawing_rid.is_some() {
                 sheets_with_comments.push(i);
+            }
+            if !ws.form_controls.is_empty() {
+                has_form_controls = true;
             }
             total_charts += ws.charts.len();
             total_tables += ws.tables.len();
@@ -223,6 +224,10 @@ impl Workbook {
         let has_persons = !sheets_with_threaded_comments.is_empty();
         let custom_xml_count = self.custom_xml_parts.len();
         let has_custom_props = !self.custom_properties.is_empty();
+        let has_connections = self
+            .passthrough_entries
+            .iter()
+            .any(|(n, _)| n == "xl/connections.xml");
 
         zip.add_file(
             "[Content_Types].xml",
@@ -248,16 +253,39 @@ impl Workbook {
                 has_persons,
                 custom_xml_count,
                 has_custom_props,
+                has_form_controls,
+                has_connections,
             ),
         )?;
-        zip.add_file("_rels/.rels", &write_root_rels(has_props))?;
+        zip.add_file("_rels/.rels", &write_root_rels(has_props, has_custom_props))?;
+        // Parts the workbook itself points at beyond sheets, styles and pivot caches; without
+        // these relationships Excel ignores the parts.
+        let custom_xml_targets: Vec<String> = (1..=custom_xml_count)
+            .map(|i| format!("../customXml/item{i}.xml"))
+            .collect();
+        let mut extra_rels: Vec<(&str, &str)> = custom_xml_targets
+            .iter()
+            .map(|t| {
+                (
+                    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/customXml",
+                    t.as_str(),
+                )
+            })
+            .collect();
+        if has_connections {
+            extra_rels.push((
+                "http://schemas.openxmlformats.org/officeDocument/2006/relationships/connections",
+                "connections.xml",
+            ));
+        }
         zip.add_file(
             "xl/_rels/workbook.xml.rels",
-            &rel_writer::write_workbook_rels_with_chartsheets(
+            &rel_writer::write_workbook_rels_with_extras(
                 sheet_count,
                 self.chart_sheets.len(),
                 has_vba,
                 total_pivots,
+                &extra_rels,
             ),
         )?;
         zip.add_file("xl/workbook.xml", &self.write_workbook_xml())?;
@@ -272,6 +300,7 @@ impl Workbook {
             global_chartex_start: usize,
             global_image_start: usize,
             global_table_start: usize,
+            global_pivot_start: usize,
         }
 
         let mut metas = Vec::with_capacity(sheet_count);
@@ -279,6 +308,7 @@ impl Workbook {
         let mut global_chartex_idx = 0usize;
         let mut global_image_idx = 0usize;
         let mut global_table_idx = 0usize;
+        let mut global_pivot_idx = 0usize;
 
         for (i, ws) in self.worksheets.iter().enumerate() {
             let has_drawing = !ws.charts.is_empty()
@@ -328,14 +358,16 @@ impl Workbook {
 
             let mut legacy_drawing_rid = None;
             if !ws.comments.is_empty() || !ws.form_controls.is_empty() {
-                let rid = format!("rId{next_rid}");
-                sheet_rels.push((
-                    rid,
-                    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments"
-                        .into(),
-                    format!("../comments{}.xml", i + 1),
-                ));
-                next_rid += 1;
+                if !ws.comments.is_empty() {
+                    let rid = format!("rId{next_rid}");
+                    sheet_rels.push((
+                        rid,
+                        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments"
+                            .into(),
+                        format!("../comments{}.xml", i + 1),
+                    ));
+                    next_rid += 1;
+                }
                 let rid2 = format!("rId{next_rid}");
                 sheet_rels.push((rid2.clone(), "http://schemas.openxmlformats.org/officeDocument/2006/relationships/vmlDrawing".into(), format!("../drawings/vmlDrawing{}.vml", i + 1)));
                 legacy_drawing_rid = Some(rid2);
@@ -347,7 +379,7 @@ impl Workbook {
             // Pivot table rels
             for (pi, _pt) in ws.pivot_tables.iter().enumerate() {
                 let rid = format!("rId{next_rid}");
-                let pt_idx = pi + 1;
+                let pt_idx = global_pivot_idx + pi + 1;
                 sheet_rels.push((rid, "http://schemas.openxmlformats.org/officeDocument/2006/relationships/pivotTable".into(), format!("../pivotTables/pivotTable{pt_idx}.xml")));
                 next_rid += 1;
             }
@@ -366,11 +398,13 @@ impl Workbook {
                 global_chartex_start: global_chartex_idx,
                 global_image_start: global_image_idx,
                 global_table_start: global_table_idx,
+                global_pivot_start: global_pivot_idx,
             });
             global_chart_idx += ws.charts.len();
             global_chartex_idx += ws.treemap_charts.len() + ws.chartex_charts.len();
             global_image_idx += ws.images.len();
             global_table_idx += ws.tables.len();
+            global_pivot_idx += ws.pivot_tables.len();
         }
 
         // Parallel sheet XML generation
@@ -555,9 +589,13 @@ impl Workbook {
                     &format!("xl/comments{}.xml", i + 1),
                     &comment_writer::write_comments_xml(&ws.comments),
                 )?;
+                // One legacy drawing per sheet: notes and form controls share it.
                 zip.add_file(
                     &format!("xl/drawings/vmlDrawing{}.vml", i + 1),
-                    &comment_writer::write_vml_drawing(&ws.comments),
+                    &comment_writer::write_vml_drawing_with_controls(
+                        &ws.comments,
+                        &ws.form_controls,
+                    ),
                 )?;
             }
             // Form controls VML
@@ -578,7 +616,7 @@ impl Workbook {
 
             // Pivot tables
             for (pi, pt) in ws.pivot_tables.iter().enumerate() {
-                let pt_idx = pi + 1; // per-sheet for now, global handled below
+                let pt_idx = meta.global_pivot_start + pi + 1;
                 // Parse source range to get sheet name and cell range
                 let (src_sheet, src_ref) = parse_pivot_source(&pt.source_range);
                 // Find source worksheet and scan data
@@ -590,9 +628,14 @@ impl Workbook {
                     let cache = crate::writer::pivot_writer::scan_source_data(
                         &src.cells, &self.sst, r1, c1, r2, c2,
                     );
-                    // cacheId must match the rId in workbook rels
-                    // workbook rels: sheets(N) + styles + sharedStrings + theme + [vba] + pivotCache
-                    let cache_rid = sheet_count + 3 + if has_vba { 1 } else { 0 } + pt_idx;
+                    // cacheId must match workbook.xml's pivotCache entry and its rId in the
+                    // workbook rels: sheets + chart sheets + styles, sharedStrings, theme
+                    // + [vba] + pivot caches.
+                    let cache_rid = sheet_count
+                        + self.chart_sheets.len()
+                        + 3
+                        + if has_vba { 1 } else { 0 }
+                        + pt_idx;
                     let cache_id = cache_rid;
                     zip.add_file(
                         &format!("xl/pivotCache/pivotCacheDefinition{pt_idx}.xml"),
@@ -697,10 +740,17 @@ impl Workbook {
             .filter_map(|t| t.custom_style.clone())
             .collect();
 
-        zip.add_file(
-            "xl/styles.xml",
-            &style_writer::write_styles_with_table_styles(&self.styles, &custom_table_styles),
-        )?;
+        let styles_xml =
+            style_writer::write_styles_with_table_styles(&self.styles, &custom_table_styles);
+        zip.add_file("xl/styles.xml", &styles_xml)?;
+        // Each sheet resolves its cells' formats through the styles just written, so
+        // `Worksheet::cell_format` still answers after the save consumed the pending formats.
+        if let Ok(parsed) = crate::reader::style_parser::parse_styles(&styles_xml) {
+            let parsed = std::sync::Arc::new(parsed);
+            for ws in &mut self.worksheets {
+                ws.parsed_styles = Some(std::sync::Arc::clone(&parsed));
+            }
+        }
         zip.add_file("xl/sharedStrings.xml", &sst_writer::write_sst(&self.sst))?;
         zip.add_file(
             "xl/theme/theme1.xml",
@@ -711,7 +761,9 @@ impl Workbook {
         for (csi, cs) in self.chart_sheets.iter().enumerate() {
             let cs_idx = csi + 1;
             let chart_idx = total_charts + cs_idx;
-            let drawing_idx = sheets_with_drawings.len() + cs_idx;
+            // After every worksheet position, so a worksheet drawing (named after its sheet's
+            // position) never has the same name.
+            let drawing_idx = sheet_count + cs_idx;
             // Chartsheet XML
             zip.add_file(
                 &format!("xl/chartsheets/sheet{cs_idx}.xml"),
@@ -777,8 +829,16 @@ impl Workbook {
             let idx = i + 1;
             zip.add_file(&format!("customXml/item{idx}.xml"), content)?;
             // Write item properties with namespace
-            let props_xml = write_custom_xml_item_props(namespace);
+            let props_xml = write_custom_xml_item_props(namespace, idx);
             zip.add_file(&format!("customXml/itemProps{idx}.xml"), &props_xml)?;
+            zip.add_file(
+                &format!("customXml/_rels/item{idx}.xml.rels"),
+                &rel_writer::write_rels(&[(
+                    "rId1",
+                    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/customXmlProps",
+                    &format!("itemProps{idx}.xml"),
+                )]),
+            )?;
         }
 
         // Custom document properties (Task 76)
@@ -792,6 +852,12 @@ impl Workbook {
         // Last, and only where this save has not already written that part itself.
         for (name, data) in &self.passthrough_entries {
             zip.add_file_if_absent(name, data)?;
+        }
+
+        // The save interned every string; give the cells their text back so reads after a
+        // save (and the next recalculation) still see it.
+        for ws in &mut self.worksheets {
+            ws.restore_inline_strings(&self.sst);
         }
 
         zip.finish()
@@ -913,7 +979,7 @@ fn chartex_rels_xml(idx: usize) -> Vec<u8> {
 }
 
 /// Generate custom XML item properties XML.
-fn write_custom_xml_item_props(namespace: &str) -> Vec<u8> {
+fn write_custom_xml_item_props(namespace: &str, idx: usize) -> Vec<u8> {
     use crate::xml::xml_writer::XmlWriter;
     let mut w = XmlWriter::new();
     w.declaration();
@@ -924,7 +990,11 @@ fn write_custom_xml_item_props(namespace: &str) -> Vec<u8> {
                 "xmlns:ds",
                 "http://schemas.openxmlformats.org/officeDocument/2006/customXml",
             ),
-            ("ds:itemID", &format!("{{CUSTOM-{:08X}}}", namespace.len())),
+            // ds:itemID is a GUID.
+            (
+                "ds:itemID",
+                &format!("{{00000000-0000-4000-8000-{idx:012X}}}"),
+            ),
         ],
     );
     w.start_tag("ds:schemaRefs", &[]);

@@ -1,7 +1,10 @@
 //! Workbook module — split into logical submodules.
 
+mod recalc;
 mod save;
 mod xml;
+
+pub use recalc::{NotComputed, RecalcReport};
 
 use std::path::Path;
 use std::sync::Arc;
@@ -21,6 +24,91 @@ use crate::reader::xlsx_reader;
 use crate::worksheet::Worksheet;
 
 pub(crate) use xml::{write_content_types_full, write_root_rels};
+
+/// The formula of a defined name as the file stores it: trimmed, without a leading `=`.
+fn name_formula(formula: &str) -> String {
+    let trimmed = formula.trim();
+    trimmed
+        .strip_prefix('=')
+        .unwrap_or(trimmed)
+        .trim()
+        .to_string()
+}
+
+/// Checks that `name` is a name Excel accepts for a defined name.
+///
+/// A name is 1 to 255 characters; starts with a letter, `_` or `\`; continues with letters,
+/// digits, `_`, `.` or `\`; is not `R`, `C` or a cell reference in A1 or R1C1 form (`A1`,
+/// `XFD1048576`, `R1C1`, `R2`); and does not start with `_xlnm.` (reserved for Excel's own
+/// names).
+///
+/// # Example
+///
+/// ```
+/// use zavora_xlsx::workbook::validate_defined_name;
+///
+/// assert!(validate_defined_name("TaxRate").is_ok());
+/// assert!(validate_defined_name("Q1.Sales").is_ok());
+/// assert!(validate_defined_name("A1").is_err());
+/// assert!(validate_defined_name("Tax Rate").is_err());
+/// ```
+///
+/// # Errors
+///
+/// Returns [`crate::Error::InvalidData`] naming the rule `name` breaks.
+pub fn validate_defined_name(name: &str) -> crate::Result<()> {
+    let bad = |why: &str| {
+        Err(crate::Error::InvalidData(format!(
+            "'{name}' is not a valid defined name: {why}"
+        )))
+    };
+    let count = name.chars().count();
+    if count == 0 || count > 255 {
+        return bad("a name is 1 to 255 characters long");
+    }
+    let mut chars = name.chars();
+    let first = chars.next().unwrap_or(' ');
+    if !(first.is_alphabetic() || first == '_' || first == '\\') {
+        return bad("it must start with a letter, '_' or '\\'");
+    }
+    if let Some(c) = name
+        .chars()
+        .find(|c| !(c.is_alphanumeric() || matches!(c, '_' | '.' | '\\')))
+    {
+        return bad(&format!(
+            "it contains '{c}'; use letters, digits, '_', '.' or '\\' (no spaces)"
+        ));
+    }
+    if name.len() >= 6 && name[..6].eq_ignore_ascii_case("_xlnm.") {
+        return bad("the _xlnm. prefix is reserved for Excel's own names");
+    }
+    let upper = name.to_ascii_uppercase();
+    if upper == "R" || upper == "C" {
+        return bad("R and C are reserved");
+    }
+    let looks_like_a1 = crate::utility::parse_cell_ref(&upper).is_ok();
+    let looks_like_r1c1 = {
+        let rest = upper.strip_prefix('R');
+        let (row_digits, after) = match rest {
+            Some(r) => {
+                let n = r.chars().take_while(char::is_ascii_digit).count();
+                (n, &r[n..])
+            }
+            None => (0, upper.as_str()),
+        };
+        let col_part = after.strip_prefix('C');
+        match (rest.is_some(), col_part) {
+            (true, Some(c)) => c.chars().all(|ch| ch.is_ascii_digit()),
+            (true, None) => after.is_empty() && row_digits > 0,
+            (false, Some(c)) => !c.is_empty() && c.chars().all(|ch| ch.is_ascii_digit()),
+            (false, None) => false,
+        }
+    };
+    if looks_like_a1 || looks_like_r1c1 {
+        return bad("it reads as a cell reference");
+    }
+    Ok(())
+}
 
 /// The scope of a defined name: either workbook-global or local to a specific sheet.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -297,6 +385,7 @@ impl Workbook {
                 crate::reader::sheet_reader::read_sheet_full(&raw, &data.sst, &parsed_styles)?;
             let map = cells
                 .iter()
+                .filter(|rc| !rc.value.is_empty())
                 .map(|rc| ((rc.row, rc.col), rc.value.clone()))
                 .collect();
             ws.read_cells_map = Some(map);
@@ -554,6 +643,7 @@ impl Workbook {
                 crate::reader::sheet_reader::read_sheet_full(raw, &self.sst, &styles_for_parse)?;
             let map = cells
                 .iter()
+                .filter(|rc| !rc.value.is_empty())
                 .map(|rc| ((rc.row, rc.col), rc.value.clone()))
                 .collect();
             ws.read_cells_map = Some(map);
@@ -649,18 +739,21 @@ impl Workbook {
 
     // ── Properties & settings ──
 
+    /// Defines a workbook-scoped name. A leading `=` on `formula` is dropped: the file stores
+    /// the reference without it (`Sheet1!$A$1:$A$5`), and Excel removes a name stored with one.
     pub fn define_name(&mut self, name: &str, formula: &str) -> &mut Self {
-        self.defined_names
-            .push((name.to_string(), formula.to_string()));
+        let formula = name_formula(formula);
+        self.defined_names.push((name.to_string(), formula.clone()));
         self.scoped_defined_names.push(DefinedName {
             name: name.to_string(),
-            formula: formula.to_string(),
+            formula,
             scope: DefinedNameScope::Workbook,
         });
         self
     }
 
-    /// Define a name scoped to a specific sheet (0-based index).
+    /// Define a name scoped to a specific sheet (0-based index). A leading `=` on `formula`
+    /// is dropped, as in [`Workbook::define_name`].
     pub fn define_name_scoped(
         &mut self,
         name: &str,
@@ -669,7 +762,7 @@ impl Workbook {
     ) -> &mut Self {
         self.scoped_defined_names.push(DefinedName {
             name: name.to_string(),
-            formula: formula.to_string(),
+            formula: name_formula(formula),
             scope: DefinedNameScope::Sheet(sheet_index),
         });
         self
@@ -677,19 +770,31 @@ impl Workbook {
 
     /// Add a named range with the given scope.
     ///
-    /// This is the preferred CRUD method for managing defined names.
-    /// Returns an error if a name with the same name and scope already exists.
+    /// This is the preferred CRUD method for managing defined names. A leading `=` on
+    /// `formula` is dropped.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::Error::InvalidData`] when `name` is not a valid Excel name (see
+    /// [`validate_defined_name`]), `formula` is empty, or a name with the same name
+    /// (compared case-insensitively, as Excel does) and scope already exists.
     pub fn add_named_range(
         &mut self,
         name: &str,
         formula: &str,
         scope: DefinedNameScope,
     ) -> crate::Result<&mut Self> {
-        // Check for duplicates with same name and scope
+        validate_defined_name(name)?;
+        let formula = name_formula(formula);
+        if formula.is_empty() {
+            return Err(crate::Error::InvalidData(format!(
+                "Defined name '{name}' needs a formula or reference, e.g. Sheet1!$A$1:$A$10"
+            )));
+        }
         let exists = self
             .scoped_defined_names
             .iter()
-            .any(|dn| dn.name == name && dn.scope == scope);
+            .any(|dn| dn.name.eq_ignore_ascii_case(name) && dn.scope == scope);
         if exists {
             return Err(crate::Error::InvalidData(format!(
                 "Defined name '{}' already exists with the same scope",
@@ -698,13 +803,12 @@ impl Workbook {
         }
         self.scoped_defined_names.push(DefinedName {
             name: name.to_string(),
-            formula: formula.to_string(),
+            formula: formula.clone(),
             scope: scope.clone(),
         });
         // Keep legacy list in sync for workbook-scoped names
         if scope == DefinedNameScope::Workbook {
-            self.defined_names
-                .push((name.to_string(), formula.to_string()));
+            self.defined_names.push((name.to_string(), formula));
         }
         Ok(self)
     }
@@ -724,10 +828,11 @@ impl Workbook {
             .find(|dn| dn.name == name);
         match found {
             Some(dn) => {
-                dn.formula = new_formula.to_string();
+                let new_formula = name_formula(new_formula);
+                dn.formula = new_formula.clone();
                 // Keep legacy list in sync
                 if let Some(legacy) = self.defined_names.iter_mut().find(|(n, _)| n == name) {
-                    legacy.1 = new_formula.to_string();
+                    legacy.1 = new_formula;
                 }
                 Ok(self)
             }
@@ -858,55 +963,15 @@ impl Workbook {
     /// // val is now CellValue::Number(30.0) (via cached formula result)
     /// ```
     pub fn recalculate(&mut self) -> crate::Result<usize> {
-        use crate::cell::CellType;
-        use crate::formula_engine::recalc;
-        use crate::formula_engine::{CellAddr, parse, tokenize};
-
-        // Ensure all worksheets are deserialized so we can read their cells
-        for i in 0..self.worksheets.len() {
-            // Access each worksheet mutably to trigger lazy deserialization
-            let _ = self.worksheet(i);
+        let report = self.recalculate_report();
+        if report.circular.is_empty() {
+            Ok(report.computed)
+        } else {
+            Err(crate::Error::InvalidData(format!(
+                "Circular reference detected involving cells: {}",
+                report.circular.join(", ")
+            )))
         }
-
-        // Collect all formula cells across all sheets
-        let mut formulas = Vec::new();
-        for (sheet_idx, ws) in self.worksheets.iter().enumerate() {
-            for (&row, cols) in &ws.cells {
-                for (&col, (cell, _)) in cols {
-                    let formula_text = match cell {
-                        CellType::Formula { text, .. } => Some(text.as_str()),
-                        CellType::ArrayFormula { text, .. } => Some(text.as_str()),
-                        CellType::DynamicFormula { text, .. } => Some(text.as_str()),
-                        _ => None,
-                    };
-                    if let Some(text) = formula_text
-                        && let Ok(tokens) = tokenize(text)
-                        && let Ok(ast) = parse(&tokens)
-                    {
-                        formulas.push((
-                            CellAddr {
-                                sheet: sheet_idx,
-                                row,
-                                col,
-                            },
-                            ast,
-                        ));
-                    }
-                }
-            }
-        }
-
-        if formulas.is_empty() {
-            return Ok(0);
-        }
-
-        // Build a mutable context that reads/writes from the worksheets
-        let mut ctx = WorkbookCellContext {
-            worksheets: &mut self.worksheets,
-        };
-
-        recalc::recalculate(&formulas, &mut ctx)
-            .map_err(|e| crate::Error::InvalidData(e.to_string()))
     }
 
     /// Access the passthrough entries (preserved ZIP entries from the original file).
@@ -1121,31 +1186,45 @@ impl crate::formula_engine::CellContext for WorkbookCellContext<'_> {
             crate::formula_engine::Value::Error(crate::formula_engine::ErrorKind::Ref)
         }
     }
+
+    fn sheet_index(&self, name: &str) -> Option<usize> {
+        self.worksheets
+            .iter()
+            .position(|ws| ws.name.eq_ignore_ascii_case(name))
+    }
 }
 
 impl crate::formula_engine::MutableCellContext for WorkbookCellContext<'_> {
     fn set_cell(&mut self, sheet: usize, row: u32, col: u16, val: crate::formula_engine::Value) {
-        if let Some(ws) = self.worksheets.get_mut(sheet) {
-            match val {
-                crate::formula_engine::Value::Number(n) => {
-                    // Update the cached value in the formula cell
-                    if let Some(cols) = ws.cells.get_mut(&row)
-                        && let Some((cell, _)) = cols.get_mut(&col)
-                        && let crate::cell::CellType::Formula { cached_number, .. } = cell
-                    {
-                        *cached_number = Some(n);
-                        return;
-                    }
-                    let _ = ws.write(row, col, n);
-                }
-                crate::formula_engine::Value::String(s) => {
-                    let _ = ws.write(row, col, s.as_str());
-                }
-                crate::formula_engine::Value::Bool(b) => {
-                    let _ = ws.write(row, col, b);
-                }
-                _ => {}
-            }
+        use crate::cell::FormulaCache;
+        use crate::formula_engine::Value;
+        let result = match val {
+            Value::Number(n) => Some(FormulaCache::Number(n)),
+            Value::String(s) => Some(FormulaCache::String(s)),
+            Value::Bool(b) => Some(FormulaCache::Bool(b)),
+            Value::Error(e) => Some(FormulaCache::Error(e.to_string())),
+            // A formula pointing at an empty cell shows 0 in Excel.
+            Value::Empty => Some(FormulaCache::Number(0.0)),
+            // A range result needs Excel's implicit intersection; leave it to Excel.
+            Value::Array(_) => None,
+        };
+        // Only a formula cell's cached result is written: the formula itself always stays.
+        if let Some(ws) = self.worksheets.get_mut(sheet)
+            && let Some((crate::cell::CellType::Formula { cached, pinned, .. }, _)) =
+                ws.cells.get_mut(&row).and_then(|cols| cols.get_mut(&col))
+        {
+            *cached = result;
+            *pinned = false;
+        }
+    }
+
+    fn clear_result(&mut self, sheet: usize, row: u32, col: u16) {
+        if let Some(ws) = self.worksheets.get_mut(sheet)
+            && let Some((crate::cell::CellType::Formula { cached, pinned, .. }, _)) =
+                ws.cells.get_mut(&row).and_then(|cols| cols.get_mut(&col))
+            && !*pinned
+        {
+            *cached = None;
         }
     }
 }
@@ -1539,12 +1618,23 @@ fn generate_connections_xml(id: usize, connection_string: &str, command: &str) -
         )],
     );
     let id_s = id.to_string();
+    // type 5 is OLE DB (a "Provider=" string), 1 is ODBC; refreshedVersion is required.
+    let conn_type = if connection_string
+        .trim_start()
+        .to_ascii_lowercase()
+        .starts_with("provider=")
+    {
+        "5"
+    } else {
+        "1"
+    };
     w.start_tag(
         "connection",
         &[
             ("id", &id_s),
             ("name", &format!("Connection{id}")),
-            ("type", "1"),
+            ("type", conn_type),
+            ("refreshedVersion", "6"),
         ],
     );
     w.empty_tag(

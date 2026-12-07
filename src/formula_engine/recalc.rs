@@ -36,6 +36,10 @@ impl std::error::Error for CircularRefError {}
 pub trait MutableCellContext: CellContext {
     /// Set the value of a cell after evaluation.
     fn set_cell(&mut self, sheet: usize, row: u32, col: u16, val: Value);
+
+    /// Forget a formula cell's result because it could not be computed. The default does
+    /// nothing.
+    fn clear_result(&mut self, _sheet: usize, _row: u32, _col: u16) {}
 }
 
 /// A simple mutable context for testing.
@@ -75,46 +79,123 @@ impl MutableCellContext for MutableSimpleContext {
     }
 }
 
+/// What [`recalculate_except`] did.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct RecalcOutcome {
+    /// Formula cells evaluated (volatile cells and their dependents count twice).
+    pub evaluated: usize,
+    /// Formula cells left without a result because they depend, directly or through other
+    /// formulas, on a blocked cell: each with the blocked cell it depends on.
+    pub blocked_dependents: Vec<(CellAddr, CellAddr)>,
+    /// Formula cells in a circular reference or depending on one; none of them was evaluated.
+    pub circular: Vec<CellAddr>,
+}
+
 /// Recalculate all formula cells in dependency order.
 ///
 /// 1. Builds the dependency graph from the provided formulas.
-/// 2. Detects circular references — returns error if found.
+/// 2. Detects circular references.
 /// 3. Computes topological order.
 /// 4. Evaluates each cell in order, writing results back to the context.
 /// 5. Re-evaluates volatile cells and their dependents.
+///
+/// Cells outside any circular reference are evaluated even when one exists; the cells in it,
+/// and those depending on it, are cleared with [`MutableCellContext::clear_result`] and
+/// returned in the error.
 ///
 /// Returns the number of cells evaluated.
 pub fn recalculate(
     formulas: &[(CellAddr, AstNode)],
     ctx: &mut dyn MutableCellContext,
 ) -> Result<usize, CircularRefError> {
-    // Build refs for the dependency graph
+    let outcome = recalculate_except(formulas, &[], ctx);
+    if outcome.circular.is_empty() {
+        Ok(outcome.evaluated)
+    } else {
+        Err(CircularRefError {
+            cells: outcome.circular,
+        })
+    }
+}
+
+/// Recalculate the formulas in `formulas`, leaving out those that depend on a `blocked` cell.
+///
+/// `blocked` names formula cells the caller cannot evaluate (unsupported functions, unknown
+/// names, ...). Neither they nor the formulas depending on them are evaluated: those are
+/// cleared with [`MutableCellContext::clear_result`] and listed in the outcome, so no result
+/// computed from a missing value is written. Formulas in, or depending on, a circular
+/// reference are handled the same way. Everything else is evaluated in dependency order.
+pub fn recalculate_except(
+    formulas: &[(CellAddr, AstNode)],
+    blocked: &[CellAddr],
+    ctx: &mut dyn MutableCellContext,
+) -> RecalcOutcome {
     let refs: Vec<(CellAddr, &AstNode)> = formulas.iter().map(|(addr, ast)| (*addr, ast)).collect();
-    let graph = DependencyGraph::build_from_formulas(&refs);
+    let graph = DependencyGraph::build_from_formulas_with(&refs, &|name| ctx.sheet_index(name));
+    let formula_map: std::collections::HashMap<CellAddr, &AstNode> =
+        formulas.iter().map(|(addr, ast)| (*addr, ast)).collect();
+    let mut outcome = RecalcOutcome::default();
 
-    // Check for cycles
-    let order = graph
-        .topological_order()
-        .map_err(|cycle_cells| CircularRefError { cells: cycle_cells })?;
+    // Formulas downstream of a blocked cell get no result.
+    let mut tainted: HashSet<CellAddr> = HashSet::new();
+    for &cell in blocked {
+        for dep in graph.dependents_of(cell) {
+            if formula_map.contains_key(&dep) && tainted.insert(dep) {
+                outcome.blocked_dependents.push((dep, cell));
+            }
+        }
+    }
 
-    // Identify volatile cells
+    // Kahn's algorithm leaves every node of a cycle, and everything downstream of one, unordered.
+    let order = match graph.topological_order() {
+        Ok(order) => order,
+        Err(stuck) => {
+            let stuck: HashSet<CellAddr> = stuck.into_iter().collect();
+            let mut circular: Vec<CellAddr> = stuck
+                .iter()
+                .copied()
+                .filter(|c| formula_map.contains_key(c) && !tainted.contains(c))
+                .collect();
+            circular.sort_by_key(|c| (c.sheet, c.row, c.col));
+            outcome.circular = circular;
+            let mut order = graph.topological_order_partial();
+            order.retain(|c| !stuck.contains(c));
+            order
+        }
+    };
+    let skipped: HashSet<CellAddr> = tainted
+        .iter()
+        .copied()
+        .chain(outcome.circular.iter().copied())
+        .chain(blocked.iter().copied())
+        .collect();
+    for cell in &skipped {
+        ctx.clear_result(cell.sheet, cell.row, cell.col);
+    }
+
+    // Formulas nothing refers to and that refer to nothing are not in the graph.
+    let mut order = order;
+    let in_graph: HashSet<CellAddr> = order.iter().copied().collect();
+    for (addr, _) in formulas {
+        if !in_graph.contains(addr) && !skipped.contains(addr) && !graph.has_node(*addr) {
+            order.push(*addr);
+        }
+    }
+
     let volatile_cells: HashSet<CellAddr> = formulas
         .iter()
-        .filter(|(_, ast)| contains_volatile(ast))
+        .filter(|(addr, ast)| contains_volatile(ast) && !skipped.contains(addr))
         .map(|(addr, _)| *addr)
         .collect();
 
-    // Build a lookup from CellAddr to AST
-    let formula_map: std::collections::HashMap<CellAddr, &AstNode> =
-        formulas.iter().map(|(addr, ast)| (*addr, ast)).collect();
-
-    // Evaluate in topological order
-    let mut eval_count = 0;
     for cell in &order {
+        if skipped.contains(cell) {
+            continue;
+        }
         if let Some(ast) = formula_map.get(cell) {
             let val = evaluate(ast, ctx, cell.sheet);
             ctx.set_cell(cell.sheet, cell.row, cell.col, val);
-            eval_count += 1;
+            outcome.evaluated += 1;
         }
     }
 
@@ -126,20 +207,19 @@ pub fn recalculate(
                 to_reevaluate.insert(dep);
             }
         }
-
-        // Re-evaluate in topological order (only the affected cells)
         for cell in &order {
             if to_reevaluate.contains(cell)
+                && !skipped.contains(cell)
                 && let Some(ast) = formula_map.get(cell)
             {
                 let val = evaluate(ast, ctx, cell.sheet);
                 ctx.set_cell(cell.sheet, cell.row, cell.col, val);
-                eval_count += 1;
+                outcome.evaluated += 1;
             }
         }
     }
 
-    Ok(eval_count)
+    outcome
 }
 
 /// Check if an AST contains any volatile function calls.
